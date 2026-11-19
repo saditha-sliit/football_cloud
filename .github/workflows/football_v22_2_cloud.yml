@@ -1,0 +1,97 @@
+name: Lotus XI V24.9 Max-Quality On-Demand & Low-Frequency Backup Publisher
+
+on:
+  # Primary Trigger: Google Apps Script (`lotus_xi_exact_slst_trigger.gs`) checks Drive for FREE
+  # on all 6 exact SLST windows and fires `workflow_dispatch` ONLY when a manifest is waiting.
+  workflow_dispatch:
+  # Low-Frequency Backup Safety Net (2x/day only -> ~2 mins/day idle cost max):
+  # If Google Apps Script ever misses a trigger, these 2 daily safety polls catch any pending manifest:
+  #   - 11:15 UTC (4:45 PM SLST) -> daytime backup
+  #   - 23:15 UTC (4:45 AM SLST) -> overnight backup
+  schedule:
+    - cron: '15 11,23 * * *'
+
+concurrency:
+  group: lotus-xi-cloud-publisher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  render-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Fast Pre-Check for Pending Manifests (Zero Heavy Installs If Idle)
+        id: check_hub
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DAILY_VIDEOS_FOLDER_ID: ${{ secrets.DAILY_VIDEOS_FOLDER_ID }}
+          RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
+          YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-httplib2 google-auth-oauthlib Pillow
+          cat << 'EOF' > fetch_and_check.py
+          import os
+          import json
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+
+          sa = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
+          creds = service_account.Credentials.from_service_account_info(
+              sa, scopes=["https://www.googleapis.com/auth/drive"]
+          )
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          hub_id = os.environ["VIRAL_HUB_FOLDER_ID"].strip()
+
+          q_py = f"'{hub_id}' in parents and name contains 'PERFECT_cloud_render_and_publish.py' and trashed = false"
+          res_py = drive.files().list(
+              q=q_py,
+              orderBy="modifiedTime desc",
+              pageSize=5,
+              fields="files(id, name, modifiedTime)"
+          ).execute()
+          files = res_py.get("files", [])
+          if not files:
+              raise RuntimeError("V22_2_PERFECT_cloud_render_and_publish.py not found in VIRAL_HUB_FOLDER_ID")
+          latest = files[0]
+          code = drive.files().get_media(fileId=latest["id"]).execute()
+          with open("V22_2_PERFECT_cloud_render_and_publish.py", "wb") as f:
+              f.write(code)
+          print(f"[Drive Sync] Downloaded newest renderer: {latest['name']} ({latest['id']}, modified={latest.get('modifiedTime')})")
+          EOF
+          python3 fetch_and_check.py
+          python3 V22_2_PERFECT_cloud_render_and_publish.py --check-only
+
+      - name: Install FFmpeg, Broadcast Fonts & TTS Dependencies (Only When Work Exists)
+        if: steps.check_hub.outputs.has_work == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation fonts-freefont-ttf fonts-anton || true
+          pip install --no-cache-dir --quiet edge-tts yt-dlp requests
+
+      - name: Render & Auto-Schedule/Publish Pending Queue (Full Max Quality)
+        if: steps.check_hub.outputs.has_work == 'true'
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DAILY_VIDEOS_FOLDER_ID: ${{ secrets.DAILY_VIDEOS_FOLDER_ID }}
+          RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
+          YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 V22_2_PERFECT_cloud_render_and_publish.py
