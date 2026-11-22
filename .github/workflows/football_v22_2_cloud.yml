@@ -35,6 +35,7 @@ jobs:
           RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
           CLIP_BANK_FOLDER_ID: ${{ secrets.CLIP_BANK_FOLDER_ID }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
           DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
           YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
@@ -91,6 +92,7 @@ jobs:
           RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
           CLIP_BANK_FOLDER_ID: ${{ secrets.CLIP_BANK_FOLDER_ID }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
           DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
           YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
