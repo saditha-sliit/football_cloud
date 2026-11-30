@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   render-and-publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
 
     steps:
@@ -86,7 +86,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation fonts-freefont-ttf fonts-anton || true
-          pip install --no-cache-dir --quiet edge-tts yt-dlp requests opencv-python-headless mediapipe
+          pip install --no-cache-dir --quiet edge-tts yt-dlp requests opencv-python-headless
+          pip install mediapipe || true
 
       - name: Sync Clip Bank & Render/Schedule Pending Queue (V25 Hybrid Max Quality)
         if: steps.check_hub.outputs.has_work == 'true'
