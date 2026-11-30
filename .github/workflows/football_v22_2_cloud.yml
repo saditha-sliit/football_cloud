@@ -4,6 +4,11 @@ on:
   # Primary Trigger: Google Apps Script (`lotus_xi_exact_slst_trigger.gs`) checks Drive for FREE
   # on all video + clip-sync SLST windows and fires `workflow_dispatch` ONLY when work is waiting.
   workflow_dispatch:
+    inputs:
+      use_test_flag:
+        description: 'Run newest TEST_FLAG engine (Private test)'
+        type: boolean
+        default: false
   # Low-Frequency Backup Safety Net (2x/day only -> ~2 mins/day idle cost max):
   schedule:
     - cron: '15 11,23 * * *'
