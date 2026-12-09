@@ -39,7 +39,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     p = manifest.payload
 
     subject_query = str(p.get("wikimedia_subject_query", "")).strip()
-    cutout_rel = str(p.get("hero_cutout", "assets/hero_cutout.png"))
+    cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_abs = project_dir / cutout_rel
     if allow_network and subject_query and not cutout_abs.exists():
         try:
@@ -63,9 +63,25 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         cutout_abs.parent.mkdir(parents=True, exist_ok=True)
         _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(cutout_abs, format="PNG")
 
-    # Ensure background image exists
+    # Ensure real Z1 stadium background photo exists (Wikimedia Commons night stadium -> rich fallback)
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
+    if allow_network and not bg_abs.exists():
+        bg_query = str(p.get("wikimedia_bg_query", "Camp Nou football stadium night"))
+        try:
+            bg_meta = search_wikimedia_editorial_photo(bg_query, min_width=1000, min_height=650)
+            if bg_meta and download_wikimedia_photo(bg_meta, bg_abs):
+                # Crop/resize cleanly to 1080x1920 vertical editorial stadium frame
+                from PIL import Image as _BgImage, ImageOps as _BgOps
+
+                _im = _BgImage.open(bg_abs).convert("RGB")
+                _im = _BgOps.fit(_im, (1080, 1920), method=_BgImage.Resampling.LANCZOS, centering=(0.5, 0.35))
+                _im.save(bg_abs, format="JPEG", quality=90)
+                if bg_meta.attribution_line not in manifest.description:
+                    manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
+        except Exception as exc:
+            print(f"[render_pipeline] Stadium BG fetch warning: {exc}")
+
     if not bg_abs.exists():
         import numpy as np
         from PIL import Image
@@ -174,6 +190,10 @@ def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Pa
             str(video_only),
             "-i",
             str(audio_aac),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
             "-c:v",
             "copy",
             "-c:a",
@@ -248,7 +268,8 @@ def _upload_youtube_private_and_set_thumbnail(
             time.sleep(5)
 
         if processed:
-            thumb_media = MediaFileUpload(str(thumb_png_path), mimetype="image/png", resumable=False)
+            mime = "image/jpeg" if thumb_png_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            thumb_media = MediaFileUpload(str(thumb_png_path), mimetype=mime, resumable=False)
             youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
             print(f"[render_pipeline] thumbnails.set succeeded for {vid_id} ({thumb_png_path.name})")
         else:

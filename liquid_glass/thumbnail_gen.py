@@ -146,7 +146,9 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
 </body>
 </html>
 """
-    p_out = od / "thumb.html"
+    proj_dir = od / "thumb_project"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    p_out = proj_dir / "index.html"
     p_out.write_text(thumb_html, encoding="utf-8")
     return p_out
 
@@ -164,6 +166,24 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     if scrim_path.exists():
         scrim = Image.open(scrim_path).convert("RGBA").resize((w, h))
         canvas = Image.alpha_composite(canvas, scrim)
+
+    # Composite real BiRefNet player/manager cutout (1.12x hero framing) if available
+    cutout_rel = str(manifest.payload.get("hero_cutout") or manifest.payload.get("portrait_cutout") or "assets/hero_cutout.png")
+    cutout_path = build_dir / cutout_rel
+    if cutout_path.exists():
+        try:
+            co = Image.open(cutout_path).convert("RGBA")
+            if co.width > 16 and co.height > 16:
+                target_h = 1080
+                scale = target_h / float(co.height)
+                new_w = min(1040, int(co.width * scale))
+                new_h = int(co.height * (new_w / float(co.width)))
+                co = co.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                cx = (w - new_w) // 2
+                cy = max(220, 1280 - new_h)
+                canvas.alpha_composite(co, (cx, cy))
+        except Exception:
+            pass
 
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -253,7 +273,8 @@ def generate_multiplatform_covers(
 
         thumb_proj = bd / "thumb_project"
         thumb_proj.mkdir(parents=True, exist_ok=True)
-        _shutil.copy2(thumb_html, thumb_proj / "index.html")
+        if thumb_html.resolve() != (thumb_proj / "index.html").resolve():
+            _shutil.copy2(thumb_html, thumb_proj / "index.html")
         src_assets = bd / "assets"
         dst_assets = thumb_proj / "assets"
         if src_assets.exists() and not dst_assets.exists():

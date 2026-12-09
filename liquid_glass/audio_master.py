@@ -99,20 +99,26 @@ def _synth_bgm_bed(bpm: float, bars: int, mood: str, out_path: Path) -> Path:
         i1 = min(n, int((bar_idx + 1) * bar_s * SAMPLE_RATE))
         tb = t[i0:i1] - (bar_idx * bar_s)
         env_bar = _adsr(i1 - i0, 0.08, 0.25, 0.72, 0.15)
-        # Warm detuned fifths + soft minor triad
+        # Phone-speaker-clear warm Rhodes/piano midrange (220Hz - 2200Hz) + fifths + subtle pulse
+        f_mid = f0 * 4.0  # ~220-294 Hz fundamental (clear on mobile speakers)
+        pulse = 0.72 + 0.28 * np.sin(2 * math.pi * (bpm / 60.0) * tb)
         chord_l = (
-            0.35 * np.sin(2 * math.pi * f0 * 2.0 * tb)
-            + 0.22 * np.sin(2 * math.pi * f0 * 2.378 * tb)
-            + 0.18 * np.sin(2 * math.pi * f0 * 3.0 * tb)
-        )
+            0.34 * np.sin(2 * math.pi * f_mid * tb)
+            + 0.26 * np.sin(2 * math.pi * (f_mid * 1.189) * tb)
+            + 0.24 * np.sin(2 * math.pi * (f_mid * 1.498) * tb)
+            + 0.16 * np.sin(2 * math.pi * (f_mid * 2.0) * tb)
+            + 0.10 * np.sin(2 * math.pi * (f_mid * 2.996) * tb)
+        ) * pulse
         chord_r = (
-            0.35 * np.sin(2 * math.pi * (f0 * 2.003) * tb)
-            + 0.22 * np.sin(2 * math.pi * (f0 * 2.381) * tb)
-            + 0.18 * np.sin(2 * math.pi * (f0 * 2.996) * tb)
-        )
-        pad_l[i0:i1] += chord_l * env_bar * 0.26
-        pad_r[i0:i1] += chord_r * env_bar * 0.26
-        sub[i0:i1] += np.sin(2 * math.pi * f0 * tb) * env_bar * 0.36
+            0.34 * np.sin(2 * math.pi * (f_mid * 1.003) * tb)
+            + 0.26 * np.sin(2 * math.pi * (f_mid * 1.192) * tb)
+            + 0.24 * np.sin(2 * math.pi * (f_mid * 1.501) * tb)
+            + 0.16 * np.sin(2 * math.pi * (f_mid * 2.004) * tb)
+            + 0.10 * np.sin(2 * math.pi * (f_mid * 3.002) * tb)
+        ) * pulse
+        pad_l[i0:i1] += chord_l * env_bar * 0.36
+        pad_r[i0:i1] += chord_r * env_bar * 0.36
+        sub[i0:i1] += np.sin(2 * math.pi * (f0 * 2.0) * tb) * env_bar * 0.24
 
     # Soft rhythmic sub-kick pulse on beats (subtle on moody, driving on pulse/stadium)
     rng = np.random.default_rng(42)
@@ -139,8 +145,8 @@ def _synth_bgm_bed(bpm: float, bars: int, mood: str, out_path: Path) -> Path:
                 noise = rng.normal(0.0, 1.0, hlen) * np.exp(-th * 55.0)
                 perc[h0 : h0 + hlen] += noise * 0.04
 
-    pad_l = _lowpass_onepole(pad_l, 950.0)
-    pad_r = _lowpass_onepole(pad_r, 950.0)
+    pad_l = _lowpass_onepole(pad_l, 3200.0)
+    pad_r = _lowpass_onepole(pad_r, 3200.0)
     sub = _lowpass_onepole(sub, 160.0)
 
     left = pad_l + sub + perc
