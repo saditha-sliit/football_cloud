@@ -4,12 +4,14 @@
 - Supports exact Wikimedia file override (`fetch_wikimedia_file_by_title`) and direct URL override (`download_direct_image_url`)
 - Prefers CC0 / Public Domain / CC BY ahead of CC BY-SA to avoid ShareAlike friction on matted cutouts
 - Enforces min_width >= 1000 and min_height >= 650 (blocking low-res thumbnails)
-- Runs MIT-licensed BiRefNet-general via local CPU rembg (never BRIA CC BY-NC 4.0 weights) and caps cutout <= 960x1280
+- Pre-scales input <= 1024px before running MIT-licensed BiRefNet-general via rembg (with 90s timeout
+  and fast fallback so CPU runners never hang or OOM), and caps cutout <= 960x1280
 - Generates clean 3-letter typographic club codes (no trademarked crests)
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -82,7 +84,7 @@ def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMet
         "titles": norm_title,
         "prop": "imageinfo",
         "iiprop": "url|size|extmetadata",
-        "iiurlwidth": 1600,
+        "iiurlwidth": 1200,
     }
     resp = requests.get(api, params=params, headers=headers, timeout=20)
     resp.raise_for_status()
@@ -150,7 +152,7 @@ def search_wikimedia_editorial_photo(
         "gsrlimit": 12,
         "prop": "imageinfo",
         "iiprop": "url|size|extmetadata",
-        "iiurlwidth": 1600,
+        "iiurlwidth": 1200,
     }
     resp = requests.get(api, params=params, headers=headers, timeout=20)
     resp.raise_for_status()
@@ -226,25 +228,37 @@ def search_wikimedia_editorial_photo(
     return pool[0]
 
 
-def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
-    """Run MIT-licensed BiRefNet-general via rembg (zero BRIA CC BY-NC weights) and cap <= 960x1280."""
+def _run_rembg_birefnet(img: Image.Image) -> Image.Image:
+    from rembg import new_session, remove
+
+    session = new_session("birefnet-general")
+    return remove(img, session=session)
+
+
+def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_sec: int = 90) -> Path:
+    """Run MIT-licensed BiRefNet-general via rembg (pre-scaled <= 1024px, 90s timeout, <= 960x1280)."""
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
     try:
-        from rembg import new_session, remove
-
-        session = new_session("birefnet-general")
         img = Image.open(in_image).convert("RGBA")
-        cutout = remove(img, session=session)
-        # Trim empty transparent margins so framing top-alignment is exact across portraits
+        # Pre-scale large photos to <= 1024px so CPU ONNX inference finishes in ~5-15s instead of thrashing RAM
+        img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+        print(f"[rights_matting] Running BiRefNet-general on {img.size[0]}x{img.size[1]}...", flush=True)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_run_rembg_birefnet, img)
+            cutout = fut.result(timeout=timeout_sec)
+
         bbox = cutout.getbbox()
         if bbox:
             cutout = cutout.crop(bbox)
         cutout.thumbnail((960, 1280), Image.Resampling.LANCZOS)
         cutout.save(out, format="PNG", optimize=True, compress_level=9)
+        print(f"[rights_matting] BiRefNet-general completed in {time.monotonic() - t0:.1f}s -> {out.name}", flush=True)
         return out
-    except Exception as exc:
-        print(f"[rights_matting] BiRefNet rembg skipped ({exc}); using upper-third clean crop fallback.")
+    except (FuturesTimeoutError, Exception) as exc:
+        print(f"[rights_matting] BiRefNet rembg skipped/timed out ({exc}); using upper-third clean crop fallback.", flush=True)
         img = Image.open(in_image).convert("RGBA")
         w, h = img.size
         target_w = min(w, int(h * 0.85))
@@ -256,7 +270,7 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
 
 
 def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
-    """Download Wikimedia editorial photo with RFC User-Agent, 1600px CDN thumb preference, and 429 backoff."""
+    """Download Wikimedia editorial photo with RFC User-Agent, 1200px CDN thumb preference, and 429 backoff."""
     headers = {"User-Agent": WIKIMEDIA_USER_AGENT, "Accept": "image/*"}
     candidate_urls = [u for u in (meta.thumb_url, meta.url) if u]
     for url in candidate_urls:
@@ -266,7 +280,7 @@ def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
                 if r.status_code in (429, 503):
                     retry_after = int(r.headers.get("Retry-After", 0) or 0)
                     wait_s = max(retry_after, 2 ** (attempt + 1))
-                    print(f"[rights_matting] HTTP {r.status_code} on {url[:70]}... retrying in {wait_s}s")
+                    print(f"[rights_matting] HTTP {r.status_code} on {url[:70]}... retrying in {wait_s}s", flush=True)
                     time.sleep(wait_s)
                     continue
                 r.raise_for_status()
@@ -275,6 +289,6 @@ def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
                     out_path.write_bytes(r.content)
                     return True
             except Exception as exc:
-                print(f"[rights_matting] download attempt {attempt + 1} error: {exc}")
+                print(f"[rights_matting] download attempt {attempt + 1} error: {exc}", flush=True)
                 time.sleep(2 ** attempt)
     return False
