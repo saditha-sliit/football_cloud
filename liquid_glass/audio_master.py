@@ -269,12 +269,19 @@ def two_pass_loudnorm(
     if not m:
         raise RuntimeError("Could not parse loudnorm Pass 1 JSON stats from FFmpeg stderr.")
     stats = json.loads(m.group(0))
-    af_p2 = (
-        f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:linear=true:"
-        f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
-        f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
-        f"offset={stats['target_offset']}"
+    bad_vals = any(
+        any(tok in str(stats.get(k, "")).lower() for tok in ("inf", "nan"))
+        for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
     )
+    if bad_vals:
+        af_p2 = f"loudnorm=I={target_i}:TP={tp}:LRA={lra}"
+    else:
+        af_p2 = (
+            f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:linear=true:"
+            f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+            f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+            f"offset={stats['target_offset']}"
+        )
     subprocess.run(
         [
             "ffmpeg",
@@ -320,13 +327,13 @@ def master_manifest_audio(
         # Take [0..dur_s] and crossfade 40ms post-end tail [dur_s..dur_s+0.04] over opening
         fc_loop = (
             f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_s + 0.04:.4f},asetpts=PTS-STARTPTS,asplit=2[m1][m2];"
+            f"atrim=0:{dur_s + 0.08:.4f},asetpts=PTS-STARTPTS,asplit=2[m1][m2];"
             f"[m1]atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[main];"
-            f"[m2]atrim={dur_s:.4f}:{dur_s + 0.04:.4f},asetpts=PTS-STARTPTS[tail];"
-            f"[tail][main]acrossfade=d=0.04:c1=exp:c2=exp,atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[out]"
+            f"[m2]atrim={dur_s:.4f}:{dur_s + 0.08:.4f},asetpts=PTS-STARTPTS[tail];"
+            f"[tail][main]acrossfade=d=0.04:c1=tri:c2=tri,atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[out]"
         )
         subprocess.run(
-            ["ffmpeg", "-y", "-i", str(bgm_path), "-filter_complex", fc_loop, "-map", "[out]", str(bgm_prepped)],
+            ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(bgm_path), "-filter_complex", fc_loop, "-map", "[out]", str(bgm_prepped)],
             check=True,
             capture_output=True,
             text=True,
