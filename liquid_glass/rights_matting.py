@@ -1,22 +1,21 @@
 """Rights-Safe Multi-Source Recent Photo Engine & Subject Matting (rights_matting.py).
 
-Multi-source recency waterfall (zero DMCA risk, current-season kits & night stadiums):
-- Players / Main Characters (`hero_1..hero_3`):
-  1. TheSportsDB Free API (`strRender` & `strCutout` pre-matted transparent PNGs in current club kits,
-     plus `strThumb` portraits & `strFanart1..4` action shots) — ZERO API key required.
-  2. Flickr Creative Commons API (`license=4,5,9,10`, `sort=date-taken-desc`, `min_taken_date=2024-01-01`)
-     when `FLICKR_API_KEY` is configured in GitHub Secrets.
-  3. Openverse Commercial CC API (`license_type=commercial,modification`) — ZERO API key required.
-  4. Wikimedia Commons API with EXIF `DateTimeOriginal` recency scoring (`>=2024` boosted, `<2021` penalized)
-     and multilingual hard-reject filter (blocks seating maps, planos, facades, statues, logos).
-- Stadium / Match Backgrounds (`bg_1..bg_3`):
-  1. TheSportsDB Team Fanart & Stadiums (`strFanart1..4`, `strStadiumThumb`).
-  2. Pexels API (`orientation=portrait`, night floodlight stadiums & crowds) when `PEXELS_API_KEY` is set.
-  3. Openverse + Strict Wikimedia Commons (hard-blocks maps/planos/exteriors/empty daytime tracks).
-- Matting & Cutout QA Gate:
-  - Pre-matted transparent PNGs (`already_transparent=True`) skip rembg completely (zero ghosting).
-  - Non-transparent photos run fast `isnet-general-use` -> `u2net` fallback with non-blocking timeout.
-  - `is_valid_cutout()` rejects ghostly/empty/tiny mattes (<8% opaque pixels) before they ever reach a cover.
+Strict Separation & Identity-Locked Waterfall (V33.4):
+- Front Characters / Main Players (`hero_1..hero_3`, `left_1..2`, `right_1..2`):
+  1. Wikipedia Canonical Lead Portrait + Wikimedia Commons Curated Category (`Category:<Player Name>`)
+     — ZERO API key, 100% editor-verified identity (never returns mosques, plaques, or wrong players),
+     sorted by EXIF `DateTimeOriginal` descending (2026 -> 2025 -> 2024) + club-kit & face-portrait boost.
+  2. Flickr Creative Commons API (`sort=date-taken-desc`, `min_taken_date=2024-01-01`) when `FLICKR_API_KEY` is set,
+     strictly filtered by `_matches_subject_name()`.
+  3. Wikimedia Commons Relevance-Sorted Quoted Phrase Search (`filetype:bitmap "<Player Name>"`) — NEVER
+     `create_timestamp_desc` — with mandatory `_matches_subject_name()` surname lock + EXIF recency scoring.
+  4. Sharpness QA gate + post-matting `UnsharpMask` sharpening so front player faces are razor-sharp.
+- Stadium Backgrounds (`bg_1..bg_3`) — ZERO Players, ZERO NFL, ZERO Maps/Streets:
+  1. Pixabay API (`PIXABAY_API_KEY`, standard browser UA) — night floodlight football stadiums & pitches.
+  2. Pexels API (`PEXELS_API_KEY`, standard browser UA) — portrait/wide night football stadiums.
+  3. Wikimedia Commons Relevance-Sorted Landscape-Only Stadium Interior Search — requires stadium/pitch
+     keywords in title, enforces landscape aspect (`w >= h`), and hard-blocks players, portraits, NFL,
+     concerts, seating maps, plaques, and outside street crowds.
 """
 
 from __future__ import annotations
@@ -28,17 +27,21 @@ from pathlib import Path
 import re
 import time
 from typing import Dict, List, Optional, Set
+import unicodedata
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 import requests
 
 WIKIMEDIA_USER_AGENT = (
-    "LotusXI-EditorialBot/33.2 "
+    "LotusXI-EditorialBot/33.4 "
     "(https://github.com/saditha-sliit/football_cloud; lotusxi.editorial@gmail.com) python-requests"
 )
 
-BROWSER_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 PREFERRED_LICENSES = ("cc0", "public domain", "pd", "cc by ", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0")
 FALLBACK_LICENSES = ("cc by-sa", "cc-by-sa")
@@ -62,18 +65,65 @@ CLUB_3_LETTER_CODES: Dict[str, str] = {
     "inter": "INT",
 }
 
-# Multilingual hard-reject tokens for non-photo / map / facade / graphic files
+# Universal hard-reject tokens (non-photos, maps, plaques, logos, concerts, non-football sports)
 HARD_REJECT_TOKENS = (
     "map", "mapa", "plano", "seating", "seat map", "diagram", "chart", "svg", "vector",
     "logo", "crest", "escudo", "coat of arms", "flag", "icon", "badge", "emblem",
     "acceso", "puerta", "fachada", "facade", "exterior", "torre", "obras", "reforma",
-    "construction", "demolition", "maqueta", "model", "statue", "monument", "plaque",
+    "construction", "demolition", "maqueta", "model", "statue", "monument", "plaque", "placa",
+    "obra realizada", "signboard", "billboard", "poster", "flyer", "brochure",
     "museum", "museo", "ticket", "turnstile", "metro", "station", "parking", "sign",
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
     "autograph", "jersey", "kit ", "shirt ", "t-shirt",
-    "concert", "rammstein", "coldplay", "festival", "singer", "band", "stage", "music",
+    "concert", "rammstein", "coldplay", "taylor swift", "beyonce", "adele", "celine", "dion", "microphone", "tour", "performance", "festival", "singer", "band", "stage", "music",
+    "mosque", "masjid", "minaret", "church", "cathedral", "temple", "grave", "cemetery",
+    "nfl", "american football", "touchdown", "yard line", "dolphins", "commanders", "falcons",
+    "patriots", "chiefs", "super bowl", "rugby", "baseball", "basketball", "tennis", "cricket",
+    "boxing", "ufc", "cycling", "swimming", "marathon",
 )
+
+# Extra hard-reject tokens specifically for STADIUM BACKGROUNDS (NEVER use players, faces, or street crowds)
+BG_PLAYER_AND_NON_STADIUM_REJECTS = (
+    "player", "players", "striker", "winger", "midfielder", "defender", "goalkeeper", "keeper",
+    "coach", "manager", "trainer", "referee", "portrait", "closeup", "close-up", "cropped",
+    "celebrat", "interview", "press conference", "presser", "training", "warm-up", "warmup",
+    "walking", "arrival", "arriving", "fans outside", "crowd outside", "outside ", "street",
+    "road", "avenue", "bridge", "aerial", "satellite", "from space", "skyline", "daytime",
+    "empty track", "athletic", "running track",
+    "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
+    "bellingham", "kane", "flick", "arteta", "guardiola", "ancelotti", "raphinha", "lewandowski",
+    "musiala", "palmer", "foden", "rodri", "gavi", "modric", "valverde", "courtois",
+)
+
+STADIUM_REQUIRED_TOKENS = (
+    "stadium", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
+    "emirates", "allianz", "etihad", "old trafford", "stamford bridge", "parc des princes",
+    "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "cancha",
+    "ground", "football", "soccer", "floodlight", "field",
+)
+
+# Canonical Wikipedia titles / Wikimedia Commons categories for top footballers (fast exact lookup)
+KNOWN_PLAYER_CATEGORIES: Dict[str, str] = {
+    "lamine yamal": "Lamine Yamal",
+    "vinicius junior": "Vinícius Júnior",
+    "vinicius jr": "Vinícius Júnior",
+    "mohamed salah": "Mohamed Salah",
+    "erling haaland": "Erling Haaland",
+    "hansi flick": "Hansi Flick",
+    "bukayo saka": "Bukayo Saka",
+    "pedri": "Pedri",
+    "raphinha": "Raphinha",
+    "robert lewandowski": "Robert Lewandowski",
+    "kylian mbappe": "Kylian Mbappé",
+    "jude bellingham": "Jude Bellingham",
+    "harry kane": "Harry Kane",
+    "jamal musiala": "Jamal Musiala",
+    "cole palmer": "Cole Palmer",
+    "phil foden": "Phil Foden",
+    "florian wirtz": "Florian Wirtz",
+    "marcus rashford": "Marcus Rashford",
+}
 
 
 @dataclass
@@ -100,6 +150,12 @@ def club_to_3letter(club_name: str) -> str:
     return letters[:3] or "CLB"
 
 
+def _norm_ascii(text: str) -> str:
+    """Lowercase and strip accents/diacritics so Vinícius == vinicius, Mbappé == mbappe."""
+    nfkd = unicodedata.normalize("NFKD", str(text or ""))
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
 def _strip_html(raw: str) -> str:
     return re.sub(r"<[^>]+>", "", raw or "").strip()
 
@@ -115,8 +171,50 @@ def _extract_year(*texts: str) -> int:
 
 
 def _contains_hard_reject(text: str) -> bool:
-    tl = (text or "").lower()
+    tl = _norm_ascii(text)
     return any(tok in tl for tok in HARD_REJECT_TOKENS)
+
+
+def _contains_bg_reject(text: str) -> bool:
+    tl = _norm_ascii(text)
+    if any(tok in tl for tok in HARD_REJECT_TOKENS):
+        return True
+    return any(tok in tl for tok in BG_PLAYER_AND_NON_STADIUM_REJECTS)
+
+
+def _matches_subject_name(candidate_text: str, query: str) -> bool:
+    """Strict accent-normalized subject lock: candidate filename/title MUST contain the player's
+    distinctive surname (or primary single name like Pedri / Raphinha).
+    """
+    cand = _norm_ascii(candidate_text)
+    q_norm = _norm_ascii(query)
+    stop = {
+        "fc", "cf", "sc", "ac", "real", "madrid", "barcelona", "barca", "liverpool",
+        "arsenal", "bayern", "munich", "city", "united", "chelsea", "inter", "milan",
+        "psg", "football", "soccer", "player", "jr", "junior", "de", "da", "do", "dos",
+        "van", "von", "el", "al", "2024", "2025", "2026", "2027",
+    }
+    tokens = [t for t in re.findall(r"[a-z]+", q_norm) if len(t) >= 3 and t not in stop]
+    if not tokens:
+        return True
+    # Single-name players (Pedri, Raphinha, Rodri, Gavi)
+    if len(tokens) == 1:
+        return tokens[0] in cand
+    # Multi-word names: require surname (last token) OR first+second token match.
+    # For "Mohamed Salah" -> require "salah" AND ("mohamed" or "mo " or "liverpool" or "egypt" or "football" or "fc")
+    surname = tokens[-1]
+    first = tokens[0]
+    if surname == "salah":
+        # Extra guard against Arabic word "salah" (prayer/mosque)
+        return ("mohamed salah" in cand or "mo salah" in cand or "m. salah" in cand or ("salah" in cand and any(
+            k in cand for k in ("liverpool", "egypt", "football", "ucl", "champions", "premier", "anfield", "chelsea", "roma", "fiorentina")
+        )))
+    if surname in cand:
+        return True
+    # Brazilian names often indexed by first name ("Vinícius", "Raphinha")
+    if first in ("vinicius", "lamine", "kylian", "erling", "bukayo", "jude", "hansi", "florian") and first in cand:
+        return True
+    return False
 
 
 def is_grayscale_image(image_path: str | Path) -> bool:
@@ -132,8 +230,29 @@ def is_grayscale_image(image_path: str | Path) -> bool:
         return False
 
 
-def is_valid_cutout(png_path: str | Path, min_w: int = 160, min_h: int = 200) -> bool:
-    """Alpha-density & geometry QA gate to reject empty, tiny, or ghostly/smeared cutouts."""
+def is_sharp_enough(image_path: str | Path, min_laplacian_var: float = 28.0) -> bool:
+    """Reject blurry, heavily compressed, or out-of-focus player crops using Laplacian variance."""
+    try:
+        im = Image.open(image_path).convert("L")
+        im.thumbnail((420, 420), Image.Resampling.LANCZOS)
+        arr = np.asarray(im, dtype=np.float32)
+        if arr.shape[0] < 80 or arr.shape[1] < 80:
+            return False
+        # Discrete 3x3 Laplacian variance
+        lap = (
+            -4.0 * arr[1:-1, 1:-1]
+            + arr[:-2, 1:-1]
+            + arr[2:, 1:-1]
+            + arr[1:-1, :-2]
+            + arr[1:-1, 2:]
+        )
+        return float(np.var(lap)) >= min_laplacian_var
+    except Exception:
+        return True
+
+
+def is_valid_cutout(png_path: str | Path, min_w: int = 180, min_h: int = 240) -> bool:
+    """Alpha-density & geometry QA gate to reject empty, tiny, plaque-shaped, or ghostly cutouts."""
     try:
         im = Image.open(png_path).convert("RGBA")
         w, h = im.size
@@ -142,12 +261,11 @@ def is_valid_cutout(png_path: str | Path, min_w: int = 160, min_h: int = 200) ->
         arr = np.asarray(im)
         alpha = arr[:, :, 3]
         opaque_ratio = float(np.mean(alpha > 128))
-        # Reject ghostly (<8% opaque) or unmatted full rectangles (>97% opaque)
-        if opaque_ratio < 0.08 or opaque_ratio > 0.97:
+        if opaque_ratio < 0.10 or opaque_ratio > 0.96:
             return False
-        # Reject extreme skinny slivers
+        # Reject horizontal strips/plaques (aspect > 1.55) or ultra-thin slivers (< 0.25)
         aspect = w / max(1.0, float(h))
-        if aspect < 0.22 or aspect > 2.4:
+        if aspect < 0.25 or aspect > 1.55:
             return False
         return True
     except Exception:
@@ -169,8 +287,9 @@ def _has_real_transparency(image_path: str | Path) -> bool:
 
 
 def download_direct_image_url(url: str, out_path: Path) -> bool:
-    """Download an image URL with RFC User-Agent and 429/503 backoff."""
-    headers = {"User-Agent": WIKIMEDIA_USER_AGENT, "Accept": "image/*"}
+    """Download an image URL with standard User-Agent and 429/503 backoff."""
+    ua = WIKIMEDIA_USER_AGENT if "wikimedia.org" in url or "wikipedia.org" in url else BROWSER_USER_AGENT
+    headers = {"User-Agent": ua, "Accept": "image/*"}
     for attempt in range(4):
         try:
             r = requests.get(url, headers=headers, timeout=30)
@@ -190,142 +309,215 @@ def download_direct_image_url(url: str, out_path: Path) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# SOURCE 1: TheSportsDB Free API (Current-Season Club Cutouts, Renders & Stadiums)
+# SOURCE 1 (CHARACTERS): Wikipedia Canonical Portrait + Wikimedia Curated Category
 # ---------------------------------------------------------------------------
 
-def fetch_thesportsdb_player_assets(
-    player_name: str,
-    club_hint: str = "",
-    exclude_titles: Optional[Set[str]] = None,
-) -> List[EditorialPhotoMeta]:
-    """Fetch current-season transparent PNG cutouts/renders & portraits from TheSportsDB (zero key)."""
-    q = (player_name or "").strip()
-    if not q:
-        return []
-    api_key = os.environ.get("THESPORTSDB_API_KEY", "3").strip() or "3"
-    url = f"https://www.thesportsdb.com/api/v1/json/{api_key}/searchplayers.php"
-    excluded = {t.strip().lower() for t in (exclude_titles or set())}
-    results: List[EditorialPhotoMeta] = []
-
+def _resolve_wikipedia_player_title(query: str) -> str:
+    """Resolve canonical Wikipedia/Commons name (e.g., 'Vinicius Junior' -> 'Vinícius Júnior')."""
+    q_clean = _norm_ascii(query).strip()
+    if q_clean in KNOWN_PLAYER_CATEGORIES:
+        return KNOWN_PLAYER_CATEGORIES[q_clean]
     try:
-        resp = requests.get(url, params={"p": q}, headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"}, timeout=15)
-        resp.raise_for_status()
-        players = resp.json().get("player") or []
-    except Exception as exc:
-        print(f"[rights_matting] TheSportsDB player lookup warning ({q}): {exc}", flush=True)
-        return []
-
-    soccer_players = [pl for pl in players if str(pl.get("strSport", "")).lower() in ("soccer", "football", "")]
-    if not soccer_players:
-        soccer_players = players
-
-    club_l = club_hint.strip().lower()
-    if club_l:
-        soccer_players.sort(
-            key=lambda pl: (
-                1 if club_l in str(pl.get("strTeam", "")).lower() else 0,
-                1 if pl.get("strRender") else 0,
-                1 if pl.get("strCutout") else 0,
-            ),
-            reverse=True,
+        resp = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": f"{query} footballer",
+                "srlimit": 3,
+                "format": "json",
+            },
+            headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+            timeout=12,
         )
+        resp.raise_for_status()
+        hits = resp.json().get("query", {}).get("search") or []
+        for h in hits:
+            title = str(h.get("title") or "").strip()
+            if title and _matches_subject_name(title, query):
+                return re.sub(r"\s*\([^)]*\)$", "", title).strip()
+    except Exception as exc:
+        print(f"[rights_matting] Wikipedia title resolve warning ({query}): {exc}", flush=True)
+    return query.strip()
 
-    for pl in soccer_players[:2]:
-        pname = str(pl.get("strPlayer") or q).strip()
-        team = str(pl.get("strTeam") or "").strip()
-        # Priority order: full-body render -> waist-up cutout -> portrait thumb -> fanarts
-        slots = [
-            ("strRender", True, "render"),
-            ("strCutout", True, "cutout"),
-            ("strThumb", False, "thumb"),
-            ("strFanart1", False, "fanart1"),
-            ("strFanart2", False, "fanart2"),
-        ]
-        for field, is_trans, tag in slots:
-            img_url = str(pl.get(field) or "").strip()
-            if not img_url or not img_url.startswith("http"):
+
+def fetch_wikipedia_lead_portrait(
+    query: str,
+    exclude_titles: Optional[Set[str]] = None,
+) -> Optional[EditorialPhotoMeta]:
+    """Fetch the canonical high-res Wikipedia infobox face/upper-body portrait (100% identity lock)."""
+    canon = _resolve_wikipedia_player_title(query)
+    excluded = {t.strip().lower() for t in (exclude_titles or set())}
+    try:
+        resp = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "titles": canon,
+                "prop": "pageimages",
+                "piprop": "name|original|thumbnail",
+                "pithumbsize": 1200,
+                "redirects": 1,
+                "format": "json",
+            },
+            headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        pages = resp.json().get("query", {}).get("pages", {})
+        for page in pages.values():
+            page_img = str(page.get("pageimage") or "").strip()
+            if not page_img:
                 continue
-            title = f"TheSportsDB:{pname} ({team}) [{tag}]"
-            if title.lower() in excluded:
+            file_title = f"File:{page_img}"
+            if file_title.lower() in excluded or _contains_hard_reject(file_title):
                 continue
-            results.append(
-                EditorialPhotoMeta(
-                    title=title,
-                    url=img_url,
-                    width=1000,
-                    height=1200 if is_trans else 1000,
-                    artist="TheSportsDB Community",
-                    license_short="TheSportsDB",
-                    license_url="https://www.thesportsdb.com/",
-                    attribution_line=f"Player artwork: {pname} via TheSportsDB",
-                    thumb_url=img_url,
-                    source="thesportsdb",
-                    photo_year=2026,
-                    already_transparent=is_trans,
-                )
-            )
-    return results
+            meta = fetch_wikimedia_file_by_title(file_title)
+            if meta and meta.width >= 500 and meta.height >= 500:
+                meta.source = "wikipedia_lead"
+                return meta
+    except Exception as exc:
+        print(f"[rights_matting] Wikipedia lead portrait warning ({query}): {exc}", flush=True)
+    return None
 
 
-def fetch_thesportsdb_team_backgrounds(
-    club_name: str,
+def fetch_wikimedia_category_player_photos(
+    query: str,
+    club_hint: str = "",
+    kit_context: str = "club",
+    photo_style: str = "action",
+    boost_keywords: Optional[List[str]] = None,
     exclude_titles: Optional[Set[str]] = None,
 ) -> List[EditorialPhotoMeta]:
-    """Fetch club-specific stadium & matchday fanart backgrounds from TheSportsDB (zero key)."""
-    q = (club_name or "").strip()
-    if not q:
+    """Fetch editor-verified files directly from Wikimedia Commons `Category:<Player Name>`,
+    sorted by EXIF recency (2026 -> 2025 -> 2024) + face portrait framing + club kit boost.
+    """
+    canon = _resolve_wikipedia_player_title(query)
+    excluded = {t.strip().lower() for t in (exclude_titles or set())}
+    api = "https://commons.wikimedia.org/w/api.php"
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+
+    pages = {}
+    for cat_title in dict.fromkeys([f"Category:{canon}", f"Category:{query.strip()}"]):
+        try:
+            resp = requests.get(
+                api,
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "categorymembers",
+                    "gcmtitle": cat_title,
+                    "gcmtype": "file",
+                    "gcmlimit": 45,
+                    "gcmsort": "timestamp",
+                    "gcmdir": "desc",
+                    "prop": "imageinfo",
+                    "iiprop": "url|size|timestamp|extmetadata",
+                    "iiurlwidth": 1200,
+                },
+                headers=headers,
+                timeout=20,
+            )
+            resp.raise_for_status()
+            pages = resp.json().get("query", {}).get("pages", {}) or {}
+            if pages:
+                break
+        except Exception as exc:
+            print(f"[rights_matting] Commons category warning ({cat_title}): {exc}", flush=True)
+
+    if not pages:
         return []
-    api_key = os.environ.get("THESPORTSDB_API_KEY", "3").strip() or "3"
-    url = f"https://www.thesportsdb.com/api/v1/json/{api_key}/searchteams.php"
+
+    return _rank_wikimedia_pages(
+        pages=pages,
+        query=query,
+        min_width=520,
+        min_height=520,
+        prefer_portrait=True,
+        boost_keywords=(boost_keywords or []) + ([club_hint] if club_hint else []),
+        kit_context=kit_context,
+        photo_style=photo_style,
+        exclude_titles=excluded,
+        require_subject_match=False,  # Category itself is curated for this exact player
+        is_background=False,
+        source_label="wikimedia_cat",
+    )
+
+
+# ---------------------------------------------------------------------------
+# SOURCE 2 (BACKGROUNDS): Pixabay & Pexels (Night Floodlight Football Stadiums)
+# ---------------------------------------------------------------------------
+
+def search_pixabay_backgrounds(
+    query: str,
+    count: int = 6,
+    exclude_titles: Optional[Set[str]] = None,
+) -> List[EditorialPhotoMeta]:
+    """Fetch commercial-safe night football stadium backgrounds from Pixabay when PIXABAY_API_KEY is set."""
+    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    if not api_key:
+        return []
     excluded = {t.strip().lower() for t in (exclude_titles or set())}
     results: List[EditorialPhotoMeta] = []
-
     try:
-        resp = requests.get(url, params={"t": q}, headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"}, timeout=15)
+        resp = requests.get(
+            "https://pixabay.com/api/",
+            params={
+                "key": api_key,
+                "q": query,
+                "image_type": "photo",
+                "category": "sports",
+                "safesearch": "true",
+                "order": "popular",
+                "per_page": min(25, count * 3),
+            },
+            headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"},
+            timeout=15,
+        )
         resp.raise_for_status()
-        teams = resp.json().get("teams") or []
-    except Exception as exc:
-        print(f"[rights_matting] TheSportsDB team lookup warning ({q}): {exc}", flush=True)
-        return []
-
-    soccer_teams = [tm for tm in teams if str(tm.get("strSport", "")).lower() in ("soccer", "football", "")]
-    for tm in (soccer_teams or teams)[:1]:
-        tname = str(tm.get("strTeam") or q).strip()
-        for field in ("strFanart1", "strFanart2", "strFanart3", "strFanart4", "strStadiumThumb"):
-            img_url = str(tm.get(field) or "").strip()
-            if not img_url or not img_url.startswith("http"):
+        for hit in resp.json().get("hits") or []:
+            pid = hit.get("id")
+            tags = str(hit.get("tags") or query).strip()
+            if _contains_bg_reject(tags):
                 continue
-            title = f"TheSportsDB:{tname} [{field}]"
+            tl = _norm_ascii(tags)
+            if not any(tok in tl for tok in ("stadium", "arena", "pitch", "field", "floodlight", "soccer", "football", "crowd")):
+                continue
+            title = f"Pixabay:{pid}:{tags}"
             if title.lower() in excluded:
                 continue
+            img_url = str(hit.get("largeImageURL") or hit.get("webformatURL") or "").strip()
+            if not img_url:
+                continue
+            artist = str(hit.get("user") or "Pixabay").strip()
             results.append(
                 EditorialPhotoMeta(
                     title=title,
                     url=img_url,
-                    width=1280,
-                    height=720,
-                    artist="TheSportsDB Community",
-                    license_short="TheSportsDB",
-                    license_url="https://www.thesportsdb.com/",
-                    attribution_line=f"Stadium art: {tname} via TheSportsDB",
+                    width=int(hit.get("imageWidth", 1280)),
+                    height=int(hit.get("imageHeight", 853)),
+                    artist=artist,
+                    license_short="Pixabay License",
+                    license_url="https://pixabay.com/service/license-summary/",
+                    attribution_line=f"Photo: {artist} via Pixabay",
                     thumb_url=img_url,
-                    source="thesportsdb",
+                    source="pixabay",
                     photo_year=2026,
                 )
             )
+            if len(results) >= count:
+                break
+    except Exception as exc:
+        print(f"[rights_matting] Pixabay search warning ({query}): {exc}", flush=True)
     return results
 
-
-# ---------------------------------------------------------------------------
-# SOURCE 2: Pexels API (Optional Free Key — Night Floodlight Stadiums & Crowds)
-# ---------------------------------------------------------------------------
 
 def search_pexels_backgrounds(
     query: str,
     count: int = 6,
     exclude_titles: Optional[Set[str]] = None,
 ) -> List[EditorialPhotoMeta]:
-    """Fetch crisp night football stadium/crowd backgrounds from Pexels if PEXELS_API_KEY is set."""
+    """Fetch crisp night football stadium backgrounds from Pexels if PEXELS_API_KEY is set."""
     api_key = os.environ.get("PEXELS_API_KEY", "").strip()
     if not api_key:
         return []
@@ -335,13 +527,16 @@ def search_pexels_backgrounds(
         resp = requests.get(
             "https://api.pexels.com/v1/search",
             params={"query": query, "orientation": "portrait", "per_page": min(15, count * 2)},
-            headers={"Authorization": api_key, "User-Agent": WIKIMEDIA_USER_AGENT},
+            headers={"Authorization": api_key, "User-Agent": BROWSER_USER_AGENT},
             timeout=15,
         )
         resp.raise_for_status()
         for ph in resp.json().get("photos") or []:
             pid = ph.get("id")
-            title = f"Pexels:{pid}:{ph.get('alt', query)}"
+            alt = str(ph.get("alt") or query)
+            if _contains_bg_reject(alt):
+                continue
+            title = f"Pexels:{pid}:{alt}"
             if title.lower() in excluded:
                 continue
             src = ph.get("src") or {}
@@ -371,76 +566,13 @@ def search_pexels_backgrounds(
     return results
 
 
-
 # ---------------------------------------------------------------------------
-# SOURCE 2B: Pixabay API (PIXABAY_API_KEY — Night Stadiums, Crowds & Pitches)
-# ---------------------------------------------------------------------------
-
-def search_pixabay_backgrounds(
-    query: str,
-    count: int = 6,
-    exclude_titles: Optional[Set[str]] = None,
-) -> List[EditorialPhotoMeta]:
-    """Fetch crisp commercial-safe football stadium/night backgrounds from Pixabay when PIXABAY_API_KEY is set."""
-    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
-    if not api_key:
-        return []
-    excluded = {t.strip().lower() for t in (exclude_titles or set())}
-    results: List[EditorialPhotoMeta] = []
-    try:
-        resp = requests.get(
-            "https://pixabay.com/api/",
-            params={
-                "key": api_key,
-                "q": query,
-                "image_type": "photo",
-                "safesearch": "true",
-                "order": "popular",
-                "per_page": min(20, count * 2),
-            },
-            headers={"User-Agent": WIKIMEDIA_USER_AGENT},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        for hit in resp.json().get("hits") or []:
-            pid = hit.get("id")
-            tags = str(hit.get("tags") or query).strip()
-            if _contains_hard_reject(tags):
-                continue
-            title = f"Pixabay:{pid}:{tags}"
-            if title.lower() in excluded:
-                continue
-            img_url = str(hit.get("largeImageURL") or hit.get("webformatURL") or "").strip()
-            if not img_url:
-                continue
-            artist = str(hit.get("user") or "Pixabay").strip()
-            results.append(
-                EditorialPhotoMeta(
-                    title=title,
-                    url=img_url,
-                    width=int(hit.get("imageWidth", 1080)),
-                    height=int(hit.get("imageHeight", 1920)),
-                    artist=artist,
-                    license_short="Pixabay License",
-                    license_url="https://pixabay.com/service/license-summary/",
-                    attribution_line=f"Photo: {artist} via Pixabay",
-                    thumb_url=img_url,
-                    source="pixabay",
-                    photo_year=2026,
-                )
-            )
-            if len(results) >= count:
-                break
-    except Exception as exc:
-        print(f"[rights_matting] Pixabay search warning ({query}): {exc}", flush=True)
-    return results
-
-# ---------------------------------------------------------------------------
-# SOURCE 3: Flickr Creative Commons API (Optional Free Key — Newest Match Photos)
+# SOURCE 3: Flickr Creative Commons API (Optional Key — Subject-Locked)
 # ---------------------------------------------------------------------------
 
 def search_flickr_cc_photos(
     query: str,
+    subject_lock_query: str = "",
     min_year: int = 2024,
     count: int = 8,
     exclude_titles: Optional[Set[str]] = None,
@@ -458,24 +590,26 @@ def search_flickr_cc_photos(
                 "method": "flickr.photos.search",
                 "api_key": api_key,
                 "text": query,
-                "license": "4,5,9,10",  # CC-BY, CC-BY-SA, CC0, Public Domain
-                "sort": "date-taken-desc",
+                "license": "4,5,9,10",
+                "sort": "relevance",
                 "min_taken_date": f"{min_year}-01-01",
                 "media": "photos",
                 "content_type": 1,
                 "safe_search": 1,
-                "per_page": min(24, count * 2),
+                "per_page": min(24, count * 3),
                 "extras": "url_l,url_o,owner_name,date_taken,license",
                 "format": "json",
                 "nojsoncallback": 1,
             },
-            headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+            headers={"User-Agent": BROWSER_USER_AGENT},
             timeout=15,
         )
         resp.raise_for_status()
         for ph in (resp.json().get("photos") or {}).get("photo") or []:
             raw_title = str(ph.get("title") or "").strip()
             if _contains_hard_reject(raw_title):
+                continue
+            if subject_lock_query and not _matches_subject_name(raw_title, subject_lock_query):
                 continue
             title = f"Flickr:{ph.get('id')}:{raw_title}"
             if title.lower() in excluded:
@@ -508,87 +642,7 @@ def search_flickr_cc_photos(
 
 
 # ---------------------------------------------------------------------------
-# SOURCE 4: Openverse API (Zero Key — Commercial CC0 / CC-BY Aggregator)
-# ---------------------------------------------------------------------------
-
-def search_openverse_photos(
-    query: str,
-    prefer_portrait: bool = False,
-    count: int = 8,
-    exclude_titles: Optional[Set[str]] = None,
-) -> List[EditorialPhotoMeta]:
-    """Search Openverse commercial CC photos across Flickr + Wikimedia (no API key needed; tries 2026 first)."""
-    excluded = {t.strip().lower() for t in (exclude_titles or set())}
-    results: List[EditorialPhotoMeta] = []
-    seen_urls: Set[str] = set()
-    q_cascade = [f"{query} 2026", query] if "2026" not in query else [query]
-
-    for q_try in q_cascade:
-        if len(results) >= count:
-            break
-        params: Dict[str, object] = {
-            "q": q_try,
-            "source": "flickr,wikimedia",
-            "license_type": "commercial",
-            "category": "photograph",
-            "page_size": 16,
-        }
-        if prefer_portrait:
-            params["aspect_ratio"] = "tall,square"
-        try:
-            resp = requests.get(
-                "https://api.openverse.org/v1/images/",
-                params=params,
-                headers={"User-Agent": WIKIMEDIA_USER_AGENT},
-                timeout=15,
-            )
-            if resp.status_code == 429:
-                break
-            resp.raise_for_status()
-            for item in resp.json().get("results") or []:
-                raw_title = str(item.get("title") or "").strip()
-                if _contains_hard_reject(raw_title):
-                    continue
-                title = f"Openverse:{item.get('id', '')}:{raw_title}"
-                if title.lower() in excluded:
-                    continue
-                w = int(item.get("width") or 0)
-                h = int(item.get("height") or 0)
-                if w and h and (w < 640 or h < 500):
-                    continue
-                img_url = str(item.get("url") or "").strip()
-                thumb_url = str(item.get("thumbnail") or img_url).strip()
-                if not img_url or img_url in seen_urls:
-                    continue
-                seen_urls.add(img_url)
-                artist = str(item.get("creator") or "Openverse").strip()
-                lic = str(item.get("license") or "CC BY").upper()
-                lic_url = str(item.get("license_url") or "").strip()
-                yr = _extract_year(raw_title, str(item.get("indexed_on") or ""))
-                results.append(
-                    EditorialPhotoMeta(
-                        title=title,
-                        url=img_url,
-                        width=w or 1000,
-                        height=h or 1000,
-                        artist=artist,
-                        license_short=lic,
-                        license_url=lic_url,
-                        attribution_line=f"Photo: {artist} ({lic}) via Openverse",
-                        thumb_url=thumb_url,
-                        source="openverse",
-                        photo_year=yr,
-                    )
-                )
-                if len(results) >= count:
-                    break
-        except Exception as exc:
-            print(f"[rights_matting] Openverse search warning ({q_try}): {exc}", flush=True)
-    return results
-
-
-# ---------------------------------------------------------------------------
-# SOURCE 5: Wikimedia Commons (EXIF Date-Scored + Multilingual Blocklist)
+# SOURCE 4: Wikimedia Commons Relevance-Sorted Search + Shared Ranking Engine
 # ---------------------------------------------------------------------------
 
 def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMeta]:
@@ -639,63 +693,67 @@ def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMet
     return None
 
 
-def search_wikimedia_editorial_candidates(
+def _rank_wikimedia_pages(
+    pages: Dict[str, object],
     query: str,
-    min_width: int = 1000,
-    min_height: int = 650,
-    prefer_portrait: bool = False,
-    boost_keywords: Optional[List[str]] = None,
-    kit_context: str = "club",
-    photo_style: str = "action",
-    exclude_titles: Optional[Set[str]] = None,
-    sort_newest: bool = True,
+    min_width: int,
+    min_height: int,
+    prefer_portrait: bool,
+    boost_keywords: Optional[List[str]],
+    kit_context: str,
+    photo_style: str,
+    exclude_titles: Set[str],
+    require_subject_match: bool,
+    is_background: bool,
+    source_label: str = "wikimedia",
 ) -> List[EditorialPhotoMeta]:
-    """Return recency-ranked Wikimedia Commons photos (newest uploads first) with multilingual map/facade rejection."""
-    api = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": f"filetype:bitmap {query}",
-        "gsrnamespace": 6,
-        "gsrlimit": 30,
-        "prop": "imageinfo",
-        "iiprop": "url|size|timestamp|extmetadata",
-        "iiurlwidth": 1200,
-    }
-    if sort_newest:
-        params["gsrsort"] = "create_timestamp_desc"
-    resp = requests.get(api, params=params, headers=headers, timeout=20)
-    resp.raise_for_status()
-    pages = resp.json().get("query", {}).get("pages", {})
-
-    excluded = {t.strip().lower() for t in (exclude_titles or set())}
     preferred: List[EditorialPhotoMeta] = []
     fallback: List[EditorialPhotoMeta] = []
 
     for page in pages.values():
+        if not isinstance(page, dict):
+            continue
         infos = page.get("imageinfo") or []
         if not infos:
             continue
         title_raw = str(page.get("title", ""))
-        if title_raw.strip().lower() in excluded:
+        if title_raw.strip().lower() in exclude_titles:
             continue
-        # Hard-reject maps, planos, facades, statues, logos, diagrams
-        if _contains_hard_reject(title_raw):
-            continue
+        if is_background:
+            if _contains_bg_reject(title_raw):
+                continue
+        else:
+            if _contains_hard_reject(title_raw):
+                continue
+
         ii = infos[0]
         w, h = int(ii.get("width", 0)), int(ii.get("height", 0))
-        eff_min_w = 680 if (prefer_portrait and h >= 850 and h >= w) else min_width
+        eff_min_w = 500 if (prefer_portrait and h >= 650 and h >= w) else min_width
         if w < eff_min_w or h < min_height:
             continue
+
+        # Backgrounds from Wikimedia MUST be landscape stadium shots (portrait photos are players/towers)
+        if is_background and w < int(h * 1.15):
+            continue
+
         ext = ii.get("extmetadata", {})
         lic_short = _strip_html(ext.get("LicenseShortName", {}).get("value", ""))
         lic_url = _strip_html(ext.get("LicenseUrl", {}).get("value", ""))
         artist = _strip_html(ext.get("Artist", {}).get("value", "Wikimedia Commons"))
         desc = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
-        if _contains_hard_reject(desc):
-            continue
+
+        if is_background:
+            if _contains_bg_reject(desc):
+                continue
+            combined_bg_text = _norm_ascii(f"{title_raw} {desc}")
+            if not any(tok in combined_bg_text for tok in STADIUM_REQUIRED_TOKENS):
+                continue
+        else:
+            if _contains_hard_reject(desc):
+                continue
+            if require_subject_match and not _matches_subject_name(title_raw, query):
+                continue
+
         lic_low = lic_short.lower()
         if "nc" in lic_low or "non-commercial" in lic_low:
             continue
@@ -713,7 +771,7 @@ def search_wikimedia_editorial_candidates(
             license_url=lic_url,
             attribution_line=f"Photo: {artist} ({lic_short}) via Wikimedia Commons",
             thumb_url=str(ii.get("thumburl", "")),
-            source="wikimedia",
+            source=source_label,
             photo_year=yr,
         )
         if any(tok in lic_low for tok in PREFERRED_LICENSES) and "sa" not in lic_low:
@@ -726,93 +784,147 @@ def search_wikimedia_editorial_candidates(
         return []
 
     intl_tokens = (
-        "spain", "espana", "españa", "seleccion", "selección", "roja",
-        "brazil", "brasil", "selecao", "seleção", "cbf",
+        "spain", "espana", "seleccion", "roja",
+        "brazil", "brasil", "selecao", "cbf",
         "euro 2024", "euro_2024", "uefa euro", "world cup", "world_cup",
         "copa america", "copa_america", "nations league", "national team", "olympic",
-        "england", "france", "germany", "argentina", "portugal",
+        "england", "france", "germany", "argentina", "portugal", "egypt",
     )
     club_tokens = (
-        "fc barcelona", "barcelona", "barca", "barça", "real madrid", "madrid",
+        "fc barcelona", "barcelona", "barca", "real madrid", "madrid",
         "bayern", "liverpool", "arsenal", "inter", "city", "chelsea", "psg",
         "la liga", "laliga", "champions league", "ucl", "camp nou", "montjuic",
         "bernabeu", "anfield", "allianz", "club", "fc ",
     )
+    face_portrait_tokens = ("cropped", "portrait", "closeup", "close-up", "face", "headshot")
     action_tokens = (
         "match", " vs ", "vs.", "playing", "action", "celebrat", "goal",
         "dribbl", "kick", "pitch", "stadium", "game", "final", "derby", "clasico",
     )
     formal_bad_tokens = (
         "suit", "gala", "ceremony", "award", "ballon", "red carpet", "tuxedo",
-        "press", "conference", "interview", "black and white", "monochrome", "b&w",
-        "shirtless",
+        "black and white", "monochrome", "b&w", "shirtless",
     )
-    old_group_tokens = ("trophy", "squad", "team photo", "group")
-    extra_kw = [k.lower() for k in (boost_keywords or [])]
+    old_group_tokens = ("trophy", "squad", "team photo", "group", "lineup", "starting xi")
+    extra_kw = [_norm_ascii(k) for k in (boost_keywords or []) if k]
     pref_set = {m.title for m in preferred}
 
     def _score(m: EditorialPhotoMeta) -> float:
-        title_l = m.title.lower()
+        title_l = _norm_ascii(m.title)
         score = min(m.width * m.height, 4_000_000) / 1_000_000.0
         if m.title in pref_set:
             score += 4.0
 
-        # Strong EXIF recency scoring — always prefer 2024–2026 photos over old archives
-        if m.photo_year >= 2025:
+        # Strong EXIF recency scoring — newest 2025/2026 photos win among verified matches
+        if m.photo_year >= 2026:
+            score += 26.0
+        elif m.photo_year == 2025:
             score += 22.0
         elif m.photo_year == 2024:
             score += 14.0
         elif m.photo_year == 2023:
-            score += 5.0
+            score += 6.0
         elif 0 < m.photo_year <= 2020:
-            score -= 24.0
+            score -= 22.0
 
         aspect = m.width / max(1.0, float(m.height))
         if prefer_portrait:
-            if 0.55 <= aspect <= 1.25:
+            # Prefer tight portrait/chest-up face crops (0.60..1.05 aspect)
+            if 0.60 <= aspect <= 1.05:
+                score += 14.0
+            elif 1.05 < aspect <= 1.30:
+                score += 6.0
+            elif aspect > 1.50:
+                score -= 10.0
+            if any(tok in title_l for tok in face_portrait_tokens):
                 score += 10.0
-            elif aspect > 1.55:
-                score -= 5.0
             if any(tok in title_l for tok in old_group_tokens):
-                score -= 16.0
+                score -= 18.0
 
         if kit_context == "club":
             if any(tok in title_l for tok in club_tokens):
                 score += 16.0
             if any(tok in title_l for tok in intl_tokens):
-                score -= 26.0
+                score -= 22.0
         elif kit_context == "international":
             if any(tok in title_l for tok in intl_tokens):
                 score += 16.0
             if any(tok in title_l for tok in club_tokens):
-                score -= 20.0
+                score -= 18.0
 
         if photo_style == "action":
             if any(tok in title_l for tok in action_tokens):
-                score += 10.0
+                score += 8.0
             if any(tok in title_l for tok in formal_bad_tokens):
                 score -= 28.0
         elif photo_style == "presser":
             if any(tok in title_l for tok in ("press", "portrait", "cropped", "closeup")):
-                score += 8.0
+                score += 10.0
         elif photo_style == "stadium":
             stadium_good = (
-                "night", "floodlight", "match", "crowd", "champions league",
-                "laliga", "pitch", "interior", "stands", "vs ", "kickoff", "lights",
+                "night", "floodlight", "champions league", "pitch", "interior",
+                "stands", "panorama", "lights", "matchday", "evening", "sunset",
             )
-            stadium_bad = ("empty", "daytime", "morning", "track", "athletic", "black and white", "monochrome")
+            stadium_bad = ("empty", "daytime", "morning", "track", "athletic", "black and white", "monochrome", "outside", "street")
             if any(tok in title_l for tok in stadium_good):
-                score += 15.0
+                score += 16.0
             if any(tok in title_l for tok in stadium_bad):
-                score -= 18.0
+                score -= 20.0
 
         for kw in extra_kw:
             if kw in title_l:
-                score += 7.0
+                score += 6.0
         return score
 
     pool.sort(key=_score, reverse=True)
     return pool
+
+
+def search_wikimedia_editorial_candidates(
+    query: str,
+    min_width: int = 900,
+    min_height: int = 600,
+    prefer_portrait: bool = False,
+    boost_keywords: Optional[List[str]] = None,
+    kit_context: str = "club",
+    photo_style: str = "action",
+    exclude_titles: Optional[Set[str]] = None,
+    require_subject_match: bool = True,
+    is_background: bool = False,
+) -> List[EditorialPhotoMeta]:
+    """Relevance-sorted Wikimedia Commons search (NEVER create_timestamp_desc) with strict subject/stadium lock."""
+    api = "https://commons.wikimedia.org/w/api.php"
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+    quoted_q = f'"{query.strip()}"' if (not is_background and " " in query.strip()) else query.strip()
+    params = {
+        "action": "query",
+        "format": "json",
+        "generator": "search",
+        "gsrsearch": f"filetype:bitmap {quoted_q}",
+        "gsrnamespace": 6,
+        "gsrlimit": 35,
+        "prop": "imageinfo",
+        "iiprop": "url|size|timestamp|extmetadata",
+        "iiurlwidth": 1200,
+    }
+    resp = requests.get(api, params=params, headers=headers, timeout=20)
+    resp.raise_for_status()
+    pages = resp.json().get("query", {}).get("pages", {}) or {}
+    excluded = {t.strip().lower() for t in (exclude_titles or set())}
+    return _rank_wikimedia_pages(
+        pages=pages,
+        query=query,
+        min_width=min_width,
+        min_height=min_height,
+        prefer_portrait=prefer_portrait,
+        boost_keywords=boost_keywords,
+        kit_context=kit_context,
+        photo_style=photo_style,
+        exclude_titles=excluded,
+        require_subject_match=require_subject_match,
+        is_background=is_background,
+        source_label="wikimedia",
+    )
 
 
 def search_wikimedia_editorial_photo(
@@ -825,7 +937,6 @@ def search_wikimedia_editorial_photo(
     photo_style: str = "action",
     exclude_titles: Optional[Set[str]] = None,
 ) -> Optional[EditorialPhotoMeta]:
-    """Fetch highest-ranked rights-safe Wikimedia Commons photo."""
     cands = search_wikimedia_editorial_candidates(
         query=query,
         min_width=min_width,
@@ -840,7 +951,7 @@ def search_wikimedia_editorial_photo(
 
 
 # ---------------------------------------------------------------------------
-# UNIFIED MULTI-SOURCE WATERFALLS (Characters & Backgrounds)
+# UNIFIED MULTI-SOURCE WATERFALLS (Characters & Stadium-Only Backgrounds)
 # ---------------------------------------------------------------------------
 
 def search_recent_character_candidates(
@@ -851,8 +962,11 @@ def search_recent_character_candidates(
     boost_keywords: Optional[List[str]] = None,
     exclude_titles: Optional[Set[str]] = None,
 ) -> List[EditorialPhotoMeta]:
-    """Unified multi-source recent character waterfall:
-    TheSportsDB (current-season transparent PNGs) -> Flickr CC (newest) -> Openverse -> Wikimedia (>=2024).
+    """Identity-locked sharp player face/upper-body waterfall:
+    1. Wikimedia Commons Curated Player Category (`Category:<Player Name>`, EXIF 2026->2024)
+    2. Wikipedia Canonical Infobox Portrait (`pageimages`)
+    3. Flickr CC (subject-locked, when `FLICKR_API_KEY` is set)
+    4. Wikimedia Relevance-Sorted Quoted Search (strict surname lock)
     """
     excluded = {t.strip().lower() for t in (exclude_titles or set())}
     combined: List[EditorialPhotoMeta] = []
@@ -860,45 +974,55 @@ def search_recent_character_candidates(
 
     def _add(items: List[EditorialPhotoMeta]) -> None:
         for it in items:
-            if it.url in seen_urls or it.title.lower() in excluded:
+            if not it or it.url in seen_urls or it.title.lower() in excluded:
                 continue
             seen_urls.add(it.url)
             combined.append(it)
 
-    # 1. TheSportsDB current-season club renders/cutouts (only for club context)
-    if kit_context != "international":
-        _add(fetch_thesportsdb_player_assets(query, club_hint=club_hint, exclude_titles=excluded))
+    # 1. Curated Wikimedia Commons Category for this exact player (100% identity accuracy)
+    cat_hits = fetch_wikimedia_category_player_photos(
+        query=query,
+        club_hint=club_hint,
+        kit_context=kit_context,
+        photo_style=photo_style,
+        boost_keywords=boost_keywords,
+        exclude_titles=excluded,
+    )
+    _add(cat_hits[:8])
 
-    # 2. Flickr Creative Commons sorted newest-first (when FLICKR_API_KEY is configured)
+    # 2. Canonical Wikipedia lead portrait (crisp verified face portrait)
+    lead = fetch_wikipedia_lead_portrait(query=query, exclude_titles=excluded)
+    if lead:
+        # Insert near the top (index 1 if we already have a 2025/2026 category hit, else index 0)
+        if lead.url not in seen_urls and lead.title.lower() not in excluded:
+            seen_urls.add(lead.url)
+            if combined and combined[0].photo_year >= 2025:
+                combined.insert(1, lead)
+            else:
+                combined.insert(0, lead)
+
+    # 3. Flickr Creative Commons (when configured, strictly surname-locked)
     flickr_q = f"{query} {club_hint}".strip() if (kit_context == "club" and club_hint) else query
-    _add(search_flickr_cc_photos(flickr_q, min_year=2024, count=6, exclude_titles=excluded))
+    _add(search_flickr_cc_photos(flickr_q, subject_lock_query=query, min_year=2024, count=4, exclude_titles=excluded))
 
-    # 3. Openverse commercial CC0/CC-BY (zero API key)
-    _add(search_openverse_photos(flickr_q, prefer_portrait=True, count=6, exclude_titles=excluded))
-
-    # 4. Wikimedia Commons newest-first (gsrsort=create_timestamp_desc): try "{query} 2026" first, then base query
-    words = query.split()
-    base_short = " ".join(words[:2]) if len(words) > 2 else query
-    q_tries = [f"{base_short} 2026", query]
-    if base_short != query:
-        q_tries.append(base_short)
-    for qt in dict.fromkeys(q_tries):
+    # 4. Relevance-sorted Wikimedia quoted search fallback (strict surname lock)
+    if len(combined) < 5:
         try:
             wm_hits = search_wikimedia_editorial_candidates(
-                query=qt,
+                query=query,
+                min_width=520,
+                min_height=520,
                 prefer_portrait=True,
-                boost_keywords=boost_keywords,
+                boost_keywords=(boost_keywords or []) + ([club_hint] if club_hint else []),
                 kit_context=kit_context,
                 photo_style=photo_style,
                 exclude_titles=excluded,
-                sort_newest=True,
+                require_subject_match=True,
+                is_background=False,
             )
-            if wm_hits:
-                _add(wm_hits[:6])
-                if len(combined) >= 8:
-                    break
+            _add(wm_hits[:6])
         except Exception as exc:
-            print(f"[rights_matting] Wikimedia character search warning ({qt}): {exc}", flush=True)
+            print(f"[rights_matting] Wikimedia character search warning ({query}): {exc}", flush=True)
 
     return combined
 
@@ -909,8 +1033,10 @@ def search_recent_background_candidates(
     boost_keywords: Optional[List[str]] = None,
     exclude_titles: Optional[Set[str]] = None,
 ) -> List[EditorialPhotoMeta]:
-    """Unified multi-source topic-matched background waterfall:
-    TheSportsDB club fanart/stadiums -> Pexels night stadiums -> Openverse -> Strict Wikimedia.
+    """Strict Stadium-Only Background Waterfall (ZERO players, ZERO NFL, ZERO maps/streets):
+    1. Pixabay Night Floodlight Football Stadiums (`PIXABAY_API_KEY`)
+    2. Pexels Night Football Stadiums (`PEXELS_API_KEY`)
+    3. Wikimedia Commons Relevance-Sorted Landscape-Only Stadium Interiors
     """
     excluded = {t.strip().lower() for t in (exclude_titles or set())}
     combined: List[EditorialPhotoMeta] = []
@@ -918,55 +1044,48 @@ def search_recent_background_candidates(
 
     def _add(items: List[EditorialPhotoMeta]) -> None:
         for it in items:
-            if it.url in seen_urls or it.title.lower() in excluded:
+            if not it or it.url in seen_urls or it.title.lower() in excluded:
                 continue
             seen_urls.add(it.url)
             combined.append(it)
 
-    # 1. TheSportsDB club stadiums & matchday fanarts (zero seating maps!)
-    for club in (club_hints or []):
-        _add(fetch_thesportsdb_team_backgrounds(club, exclude_titles=excluded))
-
-    # 2A. Pixabay night floodlight stadiums & crowds (when PIXABAY_API_KEY is configured)
-    for pq in ("football stadium night", "soccer stadium floodlights", "football stadium crowd"):
+    # 1. Pixabay night floodlight stadiums (cleanest zero-player stadium backdrops)
+    for pq in ("football stadium night", "soccer stadium floodlights", "football pitch stadium lights"):
         _add(search_pixabay_backgrounds(pq, count=4, exclude_titles=excluded))
 
-    # 2. Pexels cinematic night floodlight stadiums (when PEXELS_API_KEY is configured)
-    for pq in ("football stadium night floodlights", "soccer stadium crowd night", "football pitch night"):
+    # 2. Pexels night floodlight stadiums
+    for pq in ("football stadium night floodlights", "soccer stadium lights night"):
         _add(search_pexels_backgrounds(pq, count=4, exclude_titles=excluded))
 
-    # 3. Openverse stadium night/match photos (zero key)
-    for bq in bg_queries[:2]:
-        _add(search_openverse_photos(f"{bq} night match", prefer_portrait=False, count=4, exclude_titles=excluded))
-
-    # 4. Strict Wikimedia Commons (hard-blocks maps/planos/facades/empty tracks)
+    # 3. Relevance-sorted Wikimedia Commons stadium interiors (landscape-only, hard-blocks players & NFL)
     for bq in bg_queries:
-        if len(combined) >= 16:
+        if len(combined) >= 14:
             break
-        words = bq.split()
-        q_tries = [bq] + ([" ".join(words[:2])] if len(words) > 2 else [])
-        for qt in q_tries:
-            try:
-                hits = search_wikimedia_editorial_candidates(
-                    qt,
-                    min_width=900,
-                    min_height=600,
-                    boost_keywords=boost_keywords,
-                    kit_context="any",
-                    photo_style="stadium",
-                    exclude_titles=excluded,
-                )
-                if hits:
-                    _add(hits[:4])
-                    break
-            except Exception as exc:
-                print(f"[rights_matting] Wikimedia BG search warning ({qt}): {exc}", flush=True)
+        # Strip any accidental "match" token that pulls player portraits
+        clean_bq = re.sub(r"\bmatch\b", "stadium interior", bq, flags=re.IGNORECASE).strip()
+        try:
+            hits = search_wikimedia_editorial_candidates(
+                clean_bq,
+                min_width=900,
+                min_height=560,
+                prefer_portrait=False,
+                boost_keywords=boost_keywords,
+                kit_context="any",
+                photo_style="stadium",
+                exclude_titles=excluded,
+                require_subject_match=False,
+                is_background=True,
+            )
+            if hits:
+                _add(hits[:4])
+        except Exception as exc:
+            print(f"[rights_matting] Wikimedia BG search warning ({clean_bq}): {exc}", flush=True)
 
     return combined
 
 
 # ---------------------------------------------------------------------------
-# MATTING & DOWNLOAD HELPERS
+# MATTING, SHARPENING & DOWNLOAD HELPERS
 # ---------------------------------------------------------------------------
 
 def _run_rembg_model(img: Image.Image, model_name: str) -> Image.Image:
@@ -977,6 +1096,15 @@ def _run_rembg_model(img: Image.Image, model_name: str) -> Image.Image:
         session = new_session(model_name)
         _REMBG_SESSIONS[model_name] = session
     return remove(img, session=session)
+
+
+def _sharpen_cutout_rgba(cutout: Image.Image) -> Image.Image:
+    """Apply crisp UnsharpMask to RGB channels while preserving the clean alpha matte."""
+    rgba = cutout.convert("RGBA")
+    r, g, b, a = rgba.split()
+    rgb_sharp = Image.merge("RGB", (r, g, b)).filter(ImageFilter.UnsharpMask(radius=1.4, percent=135, threshold=3))
+    sr, sg, sb = rgb_sharp.split()
+    return Image.merge("RGBA", (sr, sg, sb, a))
 
 
 def _feathered_oval_fallback(in_image: str | Path, out: Path) -> Path:
@@ -997,30 +1125,31 @@ def _feathered_oval_fallback(in_image: str | Path, out: Path) -> Path:
     bottom_fade = np.clip((ch - yy) / (ch * 0.18), 0.0, 1.0)
     mask = (alpha * bottom_fade * 255.0).astype(np.uint8)
     cropped.putalpha(Image.fromarray(mask, mode="L"))
+    cropped = _sharpen_cutout_rgba(cropped)
     cropped.save(out, format="PNG", optimize=True, compress_level=9)
     return out
 
 
 def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_sec: int = 45) -> Path:
-    """Matte subject cleanly: preserves pre-matted transparent PNGs (TheSportsDB) directly,
-    otherwise runs fast ISNet-general-use (~4s CPU) -> u2net fallback -> feathered alpha.
+    """Matte subject cleanly & sharpen face details:
+    preserves native transparent PNGs, otherwise runs fast ISNet-general-use -> u2net -> feathered alpha.
     """
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    # Skip rembg if the source PNG is already cleanly transparent (e.g. TheSportsDB strRender/strCutout)
     if _has_real_transparency(in_image):
         im = Image.open(in_image).convert("RGBA")
         bbox = im.getbbox()
         if bbox:
             im = im.crop(bbox)
         im.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+        im = _sharpen_cutout_rgba(im)
         im.save(out, format="PNG", optimize=True, compress_level=9)
         print(f"[rights_matting] Preserved native transparent PNG -> {out.name} ({im.size[0]}x{im.size[1]})", flush=True)
         return out
 
     img = Image.open(in_image).convert("RGBA")
-    img.thumbnail((960, 960), Image.Resampling.LANCZOS)
+    img.thumbnail((960, 1080), Image.Resampling.LANCZOS)
 
     for model_name, t_limit in (("isnet-general-use", timeout_sec), ("u2net", 35)):
         t0 = time.monotonic()
@@ -1035,6 +1164,7 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_se
             if bbox:
                 cutout = cutout.crop(bbox)
             cutout.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+            cutout = _sharpen_cutout_rgba(cutout)
             cutout.save(out, format="PNG", optimize=True, compress_level=9)
             print(f"[rights_matting] {model_name} completed in {time.monotonic() - t0:.1f}s -> {out.name}", flush=True)
             return out
@@ -1047,12 +1177,12 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_se
 
 
 def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
-    """Download any EditorialPhotoMeta (TheSportsDB, Pexels, Flickr, Openverse, or Wikimedia)."""
-    headers = {"User-Agent": WIKIMEDIA_USER_AGENT, "Accept": "image/*"}
+    """Download any EditorialPhotoMeta using the appropriate User-Agent (browser UA for Pixabay/Pexels/Flickr)."""
     candidate_urls = [u for u in (meta.thumb_url, meta.url) if u]
-    # Deduplicate while preserving order
     dedup_urls = list(dict.fromkeys(candidate_urls))
     for url in dedup_urls:
+        ua = WIKIMEDIA_USER_AGENT if ("wikimedia.org" in url or "wikipedia.org" in url) else BROWSER_USER_AGENT
+        headers = {"User-Agent": ua, "Accept": "image/*"}
         for attempt in range(4):
             try:
                 r = requests.get(url, headers=headers, timeout=30)

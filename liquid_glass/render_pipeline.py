@@ -38,6 +38,7 @@ from .rights_matting import (
     download_wikimedia_photo,
     fetch_wikimedia_file_by_title,
     is_grayscale_image,
+    is_sharp_enough,
     is_valid_cutout,
     matte_subject_birefnet,
     search_recent_background_candidates,
@@ -159,6 +160,10 @@ def _fetch_and_matte_array(
                 continue
             if photo_style == "action" and not meta.already_transparent and is_grayscale_image(raw_tmp):
                 print(f"[render_pipeline] Rejected grayscale candidate: {meta.title}", flush=True)
+                raw_tmp.unlink(missing_ok=True)
+                continue
+            if not meta.already_transparent and not is_sharp_enough(raw_tmp):
+                print(f"[render_pipeline] Rejected blurry candidate: {meta.title}", flush=True)
                 raw_tmp.unlink(missing_ok=True)
                 continue
             try:

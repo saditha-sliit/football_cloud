@@ -1,16 +1,18 @@
-"""Module 8: Dedicated High-CTR Liquid Glass Cover & Multi-Platform Thumbnail Generator (thumbnail_gen.py).
+"""Module 8: Advanced Broadcast Liquid Glass Cover & Multi-Platform Thumbnail Generator (thumbnail_gen.py).
 
-Generates standalone single-composition 1080x1920 Liquid Glass covers (avoiding
-HyperFrames multi-composition snapshot issue #1047) with:
-- Zero lower kinetic caption strip
-- Studio-crop-safe top pill (y=300..376) + commanding hero cutout framing (y=315..1055)
-  with subtle radial rim-spotlight so face & shoulders dominate cleanly above the hero glass card
-- Dual side-by-side large hero framing for Format 5 Versus
-- Single crimson status pill + subtle LOTUS XI wordmark + oversized Barlow Condensed headline
+Generates high-CTR broadcast-grade 1080x1920 Liquid Glass sports posters with:
+- Optical depth-of-field blurred & color-graded stadium background (zero clutter behind players)
+- Volumetric rim-light aura & dual-tone split lighting for F5 Versus (cyan left vs gold right + 3D VS badge)
+- Commanding waist-up/chest-up sharp player face framing (y=235..1115) with rim-light drop shadow
+- Sleek top broadcast status pill (pulsing crimson live dot + format tag + LOTUS XI mark)
+- Advanced bottom Liquid Glass Hero Card with:
+  * Specular diagonal glass sheen + glowing neon top accent bar
+  * Oversized 86px Barlow Condensed metallic gradient headline with highlighted accent words
+  * Format-specific micro-telemetry bar (live scores, G+A comparison, transfer fee, tactical KPIs)
 - Dual export:
-  1) thumb_cover.png (< 2 MB, 1080x1920 for YouTube Shorts thumbnails.set post-processing)
-  2) thumb_cover.jpg (JPEG q92, < 2 MB, 1080x1920 for YouTube & Instagram Graph API cover_url)
-  3) carousel_slide1_4x5.jpg (1080x1350 center-crop, <= 5 MB for IG Carousels & X static posts)
+  1) thumb_cover.png (< 2 MB, 1080x1920)
+  2) thumb_cover.jpg (JPEG q92, < 2 MB, 1080x1920)
+  3) carousel_slide1_4x5.jpg (1080x1350 center-crop, <= 5 MB)
 """
 
 from __future__ import annotations
@@ -18,18 +20,19 @@ from __future__ import annotations
 import html
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Dict
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .timeline_spec import TimelineManifest
 
 MAX_COVER_BYTES = 2 * 1024 * 1024  # Keep < 2 MB for universal YouTube/mobile compatibility
 
 
-def _format_cover_defaults(manifest: TimelineManifest) -> tuple[str, str, str]:
-    """Return (status_pill, cover_badge, cover_headline) with clean F1..F6 defaults."""
+def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, str, str]:
+    """Return (status_pill, cover_badge, cover_headline, sub_telemetry, accent_hex)."""
     p = manifest.payload
     fmt = manifest.format_id
     default_pills = {
@@ -40,26 +43,56 @@ def _format_cover_defaults(manifest: TimelineManifest) -> tuple[str, str, str]:
         "F5": "VERSUS",
         "F6": "FULL TIME",
     }
+    accent_map = {
+        "F1": "#FACC15",  # Electric Gold
+        "F2": "#38BDF8",  # Broadcast Cyan
+        "F3": "#22D3EE",  # Tactical Neon Cyan
+        "F4": "#F59E0B",  # UCL Amber Gold
+        "F5": "#EF4444",  # Versus Crimson
+        "F6": "#34D399",  # Full-Time Emerald
+    }
     status_pill = str(p.get("status_pill") or default_pills.get(fmt, "LOTUS XI"))
+    accent_hex = accent_map.get(fmt, "#FACC15")
 
+    sub_telemetry = ""
     if fmt == "F1":
-        default_badge = (p.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK").strip()
-        if default_badge == "SHOCK":
-            default_badge = "DOSSIER"
+        tiles = p.get("dossier_tiles") or []
+        m0 = tiles[0].get("metric", "") if len(tiles) > 0 else ""
+        m1 = tiles[1].get("metric", "") if len(tiles) > 1 else ""
+        default_badge = f"{m0} SHOCK".strip() if m0 else "TRANSFER DOSSIER"
+        parts = [x for x in (m0, m1, str(p.get("certainty_tier") or "REPORTED").upper()) if x]
+        sub_telemetry = "  •  ".join(parts[:3])
     elif fmt == "F2":
-        default_badge = "CAMP NOU"
+        default_badge = str(p.get("speaker_role") or "CAMP NOU").upper()
+        sub_telemetry = f"{p.get('speaker_name', 'MANAGER')}  •  OFFICIAL PRESSER"
     elif fmt == "F3":
-        default_badge = str(p.get("target_club_code") or "AR LENS")
+        default_badge = f"{p.get('target_club_code', 'AR')} TACTICAL LENS"
+        chips = p.get("stat_chips") or []
+        c_parts = [f"{c.get('value', '')} {c.get('label', '')}".strip() for c in chips[:2]]
+        sub_telemetry = "  •  ".join(c_parts) if c_parts else "3D HALF-SPACE BREAKDOWN"
     elif fmt == "F4":
-        default_badge = "TOP-8 RACE"
+        default_badge = "UCL TOP-8 RACE"
+        rows = p.get("standings_rows") or []
+        top3 = [f"#{r.get('pos','')} {r.get('club','')} {r.get('pts','')}PT" for r in rows[:3]]
+        sub_telemetry = "  •  ".join(top3) if top3 else "LEAGUE PHASE LIVE TABLE"
     elif fmt == "F5":
-        default_badge = f"{p.get('left_club', 'BAR')} vs {p.get('right_club', 'RMA')}"
+        lc = str(p.get("left_club", "BAR")).upper()
+        rc = str(p.get("right_club", "RMA")).upper()
+        default_badge = f"{lc}  VS  {rc}"
+        vstats = p.get("versus_stats") or []
+        if vstats:
+            s0 = vstats[0]
+            sub_telemetry = f"{lc} {s0.get('left','')}  •  {s0.get('label','')}  •  {rc} {s0.get('right','')}"
+        else:
+            sub_telemetry = "2026/27 HEAD-TO-HEAD VERDICT"
     elif fmt == "F6":
         ht = str(p.get("home_team", "BAR"))[:3].upper()
         at = str(p.get("away_team", "BAY"))[:3].upper()
-        default_badge = f"{ht} {p.get('home_score', '4')}-{p.get('away_score', '1')} {at}"
+        default_badge = f"{ht} {p.get('home_score', '4')} - {p.get('away_score', '1')} {at}"
+        sub_telemetry = f"xG {p.get('home_xg', '3.12')} vs {p.get('away_xg', '1.08')}  •  FULL-TIME PULSE"
     else:
         default_badge = "LOTUS XI"
+        sub_telemetry = "FOOTBALL INTELLIGENCE"
 
     cover_badge = str(p.get("cover_badge") or default_badge).strip()
     cover_headline = str(
@@ -68,12 +101,30 @@ def _format_cover_defaults(manifest: TimelineManifest) -> tuple[str, str, str]:
         or p.get("quote_clause_2")
         or p.get("spotlight_fixture")
         or manifest.title
-    )
-    return status_pill, cover_badge, cover_headline
+    ).strip()
+    return status_pill, cover_badge, cover_headline, sub_telemetry, accent_hex
+
+
+def _style_headline_html(raw_headline: str) -> str:
+    """Highlight 'VS', numbers, currency, or the final impactful word in electric gold."""
+    escaped = html.escape(raw_headline.upper())
+    # Highlight VS in Versus titles
+    if " VS " in escaped:
+        parts = escaped.split(" VS ", 1)
+        return f'{parts[0]} <span class="hl-gold">VS</span> {parts[1]}'
+    # Highlight currency/numbers (e.g., €120M, 4-1, TOP 4)
+    highlighted = re.sub(r"([€$£]?\d[\d.,%-]*[MK]?)", r'<span class="hl-gold">\1</span>', escaped, count=2)
+    if highlighted != escaped:
+        return highlighted
+    # Otherwise highlight the last 2 words for punchy editorial contrast
+    words = escaped.split()
+    if len(words) >= 4:
+        return " ".join(words[:-2]) + ' <span class="hl-gold">' + " ".join(words[-2:]) + "</span>"
+    return escaped
 
 
 def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
-    """Compile standalone single-composition thumb.html (data-duration=0.1) for clean snapshot."""
+    """Compile standalone broadcast-grade thumb.html (data-duration=0.1) for clean snapshot."""
     od = Path(out_dir)
     od.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
@@ -82,19 +133,31 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
     left_url = html.escape(str(p.get("left_cutout", "")))
     right_url = html.escape(str(p.get("right_cutout", "")))
-    if manifest.format_id == "F5" and left_url and right_url:
+    is_versus = manifest.format_id == "F5" and bool(left_url) and bool(right_url)
+
+    if is_versus:
         z3_cutout_html = (
-            f'<div class="z3-cutout z3-dual">'
-            f'<img src="{left_url}" alt="" class="dual-img" />'
-            f'<img src="{right_url}" alt="" class="dual-img" /></div>'
+            '<div class="vs-aura-left"></div>\n'
+            '    <div class="vs-aura-right"></div>\n'
+            '    <div class="vs-slash"></div>\n'
+            '    <div class="z3-cutout z3-dual">\n'
+            f'      <img src="{left_url}" alt="" class="dual-img dual-left" />\n'
+            f'      <img src="{right_url}" alt="" class="dual-img dual-right" />\n'
+            '    </div>\n'
+            '    <div class="vs-medallion">VS</div>'
         )
     else:
-        z3_cutout_html = f'<div class="z3-cutout"><img src="{hero_url}" alt="" /></div>'
+        z3_cutout_html = (
+            '<div class="z2-spotlight"></div>\n'
+            '    <div class="z2-rim-ring"></div>\n'
+            f'    <div class="z3-cutout"><img src="{hero_url}" alt="" /></div>'
+        )
 
-    raw_pill, raw_badge, raw_headline = _format_cover_defaults(manifest)
+    raw_pill, raw_badge, raw_headline, raw_telemetry, accent_hex = _format_cover_metadata(manifest)
     status_pill = html.escape(raw_pill)
-    cover_headline = html.escape(raw_headline)
     hero_badge = html.escape(raw_badge)
+    headline_html = _style_headline_html(raw_headline)
+    telemetry_html = html.escape(raw_telemetry.upper())
 
     thumb_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -113,92 +176,208 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
       font-weight: 700 800;
     }}
     * {{ box-sizing:border-box; margin:0; padding:0; }}
-    html, body {{ width:1080px; height:1920px; overflow:hidden; background:#060A12; font-family:'Inter',sans-serif; }}
+    html, body {{ width:1080px; height:1920px; overflow:hidden; background:#050811; font-family:'Inter',sans-serif; }}
     #cover-root {{ position:relative; width:1080px; height:1920px; overflow:hidden; }}
-    .z1-bg {{ position:absolute; inset:0; background-size:cover; background-position:center; z-index:1; filter:brightness(0.88) contrast(1.08); }}
-    .z2-scrim {{ position:absolute; inset:0; width:1080px; height:1920px; z-index:2; }}
+
+    /* Z1: Depth-of-field blurred & color-graded stadium backdrop so players pop cleanly */
+    .z1-bg {{
+      position:absolute; inset:-18px;
+      background-size:cover; background-position:center; z-index:1;
+      filter:blur(3.5px) brightness(0.68) contrast(1.18) saturate(1.15);
+      transform:scale(1.04);
+    }}
+    /* Z2: Cinematic dark gradient scrim + stadium floodlight beam */
+    .z2-vignette {{
+      position:absolute; inset:0; z-index:2; pointer-events:none;
+      background:
+        radial-gradient(ellipse 90% 55% at 50% 34%, rgba(56,189,248,0.16) 0%, rgba(5,8,17,0.0) 65%),
+        linear-gradient(180deg, rgba(5,8,17,0.72) 0%, rgba(5,8,17,0.18) 28%, rgba(5,8,17,0.22) 56%, rgba(5,8,17,0.92) 86%, #050811 100%);
+    }}
+    .z2-grid-hud {{
+      position:absolute; inset:0; z-index:2; pointer-events:none; opacity:0.12;
+      background-image:
+        linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+      background-size: 64px 64px;
+      mask-image: radial-gradient(ellipse 80% 60% at 50% 45%, #000 0%, transparent 78%);
+    }}
+
+    /* Single-player volumetric rim spotlight */
     .z2-spotlight {{
-      position:absolute; left:140px; top:300px; width:800px; height:760px; z-index:2;
-      background:radial-gradient(ellipse at center 45%, rgba(56,189,248,0.28) 0%, rgba(15,23,42,0.0) 68%);
+      position:absolute; left:90px; top:220px; width:900px; height:860px; z-index:2;
+      background:radial-gradient(ellipse at 50% 42%, rgba(56,189,248,0.42) 0%, rgba(37,99,235,0.14) 38%, rgba(5,8,17,0.0) 70%);
       pointer-events:none;
     }}
-    /* Commanding waist-up hero framing (y=315..1055) anchored cleanly behind the hero glass card (y=900..1240) */
+    .z2-rim-ring {{
+      position:absolute; left:210px; top:300px; width:660px; height:660px; border-radius:50%; z-index:2;
+      border:2px solid rgba(103,232,249,0.22);
+      box-shadow:0 0 90px rgba(56,189,248,0.28), inset 0 0 60px rgba(56,189,248,0.14);
+      pointer-events:none;
+    }}
+
+    /* Dual-player F5 Versus split color-grade auras + diagonal neon slash */
+    .vs-aura-left {{
+      position:absolute; left:-80px; top:200px; width:640px; height:900px; z-index:2;
+      background:radial-gradient(ellipse at 42% 45%, rgba(14,165,233,0.48) 0%, rgba(30,64,175,0.16) 45%, transparent 72%);
+      pointer-events:none;
+    }}
+    .vs-aura-right {{
+      position:absolute; right:-80px; top:200px; width:640px; height:900px; z-index:2;
+      background:radial-gradient(ellipse at 58% 45%, rgba(250,204,21,0.42) 0%, rgba(220,38,38,0.16) 45%, transparent 72%);
+      pointer-events:none;
+    }}
+    .vs-slash {{
+      position:absolute; left:538px; top:260px; width:4px; height:760px; z-index:2;
+      background:linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.85) 35%, rgba(250,204,21,0.95) 65%, transparent 100%);
+      transform:rotate(8deg);
+      box-shadow:0 0 28px rgba(250,204,21,0.75);
+      pointer-events:none;
+    }}
+    .vs-medallion {{
+      position:absolute; left:474px; top:590px; width:132px; height:132px; border-radius:50%; z-index:4;
+      background:linear-gradient(145deg, #EF4444 0%, #991B1B 100%);
+      border:4px solid rgba(255,255,255,0.9);
+      box-shadow:0 12px 36px rgba(0,0,0,0.75), 0 0 40px rgba(239,68,68,0.65);
+      display:flex; align-items:center; justify-content:center;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:58px;
+      letter-spacing:0.04em; color:#FFFFFF; text-shadow:0 4px 12px rgba(0,0,0,0.6);
+    }}
+
+    /* Z3: Commanding sharp player cutouts anchored cleanly behind hero card */
     .z3-cutout {{
-      position:absolute; left:80px; top:315px; width:920px; height:740px; z-index:3;
+      position:absolute; left:50px; top:245px; width:980px; height:845px; z-index:3;
       display:flex; align-items:flex-end; justify-content:center; overflow:hidden;
     }}
     .z3-cutout img {{
       width:100%; height:100%; object-fit:contain; object-position:center bottom;
-      filter:drop-shadow(0 24px 48px rgba(0,0,0,0.75));
+      filter:
+        contrast(1.06) saturate(1.08)
+        drop-shadow(0 0 22px rgba(56,189,248,0.34))
+        drop-shadow(0 28px 54px rgba(0,0,0,0.88));
     }}
     .z3-cutout.z3-dual {{
-      left:40px; top:325px; width:1000px; height:700px;
-      justify-content:space-between; align-items:flex-end; gap:12px;
+      left:16px; top:265px; width:1048px; height:815px;
+      justify-content:space-between; align-items:flex-end; gap:0px;
     }}
     .z3-cutout.z3-dual .dual-img {{
-      width:49%; height:100%; object-fit:contain; object-position:center bottom;
+      width:50%; height:100%; object-fit:contain; object-position:center bottom;
     }}
+    .z3-cutout.z3-dual .dual-left {{
+      filter:
+        contrast(1.06) saturate(1.08)
+        drop-shadow(-8px 0 24px rgba(56,189,248,0.48))
+        drop-shadow(0 24px 48px rgba(0,0,0,0.88));
+    }}
+    .z3-cutout.z3-dual .dual-right {{
+      filter:
+        contrast(1.06) saturate(1.08)
+        drop-shadow(8px 0 24px rgba(250,204,21,0.45))
+        drop-shadow(0 24px 48px rgba(0,0,0,0.88));
+    }}
+
+    /* Z4: Broadcast HUD Safe Frame */
     .cover-safe-box {{
-      position:absolute; left:120px; top:300px; width:768px; height:940px; z-index:4;
+      position:absolute; left:72px; top:185px; width:936px; height:1245px; z-index:5;
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
     .top-bar {{
-      width:100%; height:72px; border-radius:36px; padding:10px 24px;
-      background:rgba(12,18,32,0.62); border:1px solid rgba(255,255,255,0.22);
-      box-shadow:0 8px 32px rgba(0,0,0,0.3), inset 0 1px 1px rgba(255,255,255,0.55);
-      backdrop-filter: url(#lens-cover-hdr) blur(8px) saturate(180%) brightness(1.1);
+      width:100%; height:76px; border-radius:38px; padding:10px 26px;
+      background:linear-gradient(135deg, rgba(15,23,42,0.78) 0%, rgba(10,15,28,0.62) 100%);
+      border:1.5px solid rgba(255,255,255,0.24);
+      box-shadow:0 12px 36px rgba(0,0,0,0.45), inset 0 1px 1px rgba(255,255,255,0.55);
+      backdrop-filter:blur(12px) saturate(180%);
       display:flex; align-items:center; justify-content:space-between;
     }}
+    .pill-wrap {{ display:flex; align-items:center; gap:14px; }}
     .crimson-pill {{
-      background:#DC2626; color:#FFFFFF; font-weight:800; font-size:22px;
-      letter-spacing:0.08em; text-transform:uppercase; padding:10px 24px; border-radius:9999px;
+      display:inline-flex; align-items:center; gap:10px;
+      background:linear-gradient(135deg, #EF4444 0%, #B91C1C 100%);
+      color:#FFFFFF; font-weight:800; font-size:22px;
+      letter-spacing:0.10em; text-transform:uppercase; padding:10px 24px; border-radius:9999px;
+      box-shadow:0 4px 18px rgba(220,38,38,0.55);
     }}
-    .brand {{ font-weight:600; font-size:17px; letter-spacing:0.16em; color:rgba(241,245,249,0.75); }}
+    .live-dot {{
+      width:10px; height:10px; border-radius:50%; background:#FFFFFF;
+      box-shadow:0 0 10px #FFFFFF;
+    }}
+    .season-tag {{
+      font-weight:700; font-size:18px; letter-spacing:0.12em; color:rgba(148,163,184,0.92);
+    }}
+    .brand {{
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:26px;
+      letter-spacing:0.18em; color:#F8FAFC;
+    }}
+
+    /* Advanced Broadcast Liquid Glass Hero Card */
     .hero-card {{
-      width:100%; min-height:310px; border-radius:32px; padding:26px 28px;
-      background:rgba(12,18,32,0.72); border:1px solid rgba(255,255,255,0.24);
-      box-shadow:0 12px 40px rgba(0,0,0,0.45), inset 0 1px 1px rgba(255,255,255,0.55), inset 0 -1px 1px rgba(255,255,255,0.30);
-      backdrop-filter: url(#lens-cover-card) blur(10px) saturate(180%) brightness(1.08);
-      display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:16px;
+      position:relative; width:100%; border-radius:36px; padding:32px 34px 28px;
+      background:linear-gradient(165deg, rgba(15,23,42,0.88) 0%, rgba(7,11,22,0.92) 100%);
+      border:1.5px solid rgba(255,255,255,0.24);
+      box-shadow:
+        0 24px 64px rgba(0,0,0,0.72),
+        0 0 0 1px rgba(255,255,255,0.08),
+        inset 0 1.5px 1px rgba(255,255,255,0.52),
+        inset 0 -1px 1px rgba(255,255,255,0.18);
+      backdrop-filter:blur(16px) saturate(190%);
+      display:flex; flex-direction:column; align-items:center; text-align:center; gap:18px;
+      overflow:hidden;
+    }}
+    .hero-accent-bar {{
+      position:absolute; top:0; left:18%; right:18%; height:5px; border-radius:0 0 8px 8px;
+      background:linear-gradient(90deg, transparent 0%, {accent_hex} 30%, #FFFFFF 50%, {accent_hex} 70%, transparent 100%);
+      box-shadow:0 2px 24px {accent_hex};
+    }}
+    .hero-sheen {{
+      position:absolute; inset:0; pointer-events:none;
+      background:linear-gradient(128deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.03) 34%, transparent 56%);
     }}
     .hero-badge {{
-      display:inline-block; background:#FACC15; color:#0F172A; font-family:'Barlow Condensed','Inter',sans-serif;
-      font-weight:800; font-size:40px; letter-spacing:0.04em; text-transform:uppercase;
-      padding:8px 26px; border-radius:18px;
+      display:inline-flex; align-items:center; justify-content:center;
+      background:linear-gradient(135deg, #FDE047 0%, #F59E0B 100%);
+      color:#090D16; font-family:'Barlow Condensed','Inter',sans-serif;
+      font-weight:800; font-size:40px; letter-spacing:0.06em; text-transform:uppercase;
+      padding:8px 32px; border-radius:16px;
+      box-shadow:0 8px 24px rgba(245,158,11,0.40);
     }}
     .hero-title {{
-      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:74px;
-      line-height:1.05; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
-      text-shadow:0 6px 24px rgba(0,0,0,0.65);
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:86px;
+      line-height:0.98; letter-spacing:-0.015em; text-transform:uppercase;
+      background:linear-gradient(180deg, #FFFFFF 15%, #CBD5E1 100%);
+      -webkit-background-clip:text; -webkit-text-fill-color:transparent;
+      filter:drop-shadow(0 8px 22px rgba(0,0,0,0.85));
+    }}
+    .hero-title .hl-gold {{
+      background:linear-gradient(180deg, #FEF08A 10%, #FACC15 100%);
+      -webkit-background-clip:text; -webkit-text-fill-color:transparent;
+    }}
+    .telemetry-strip {{
+      width:100%; padding:14px 20px; border-radius:18px; margin-top:4px;
+      background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14);
+      font-family:'Inter',sans-serif; font-weight:700; font-size:22px;
+      letter-spacing:0.08em; color:#67E8F9; text-transform:uppercase;
     }}
   </style>
 </head>
 <body>
-  <svg width="0" height="0" style="position:absolute;">
-    <defs>
-      <filter id="lens-cover-hdr" color-interpolation-filters="sRGB">
-        <feImage href="assets/lens_maps/lens_768x64_r32.png" preserveAspectRatio="none" result="map"/>
-        <feDisplacementMap in="SourceGraphic" in2="map" scale="28" xChannelSelector="R" yChannelSelector="G"/>
-      </filter>
-      <filter id="lens-cover-card" color-interpolation-filters="sRGB">
-        <feImage href="assets/lens_maps/lens_768x310_r32.png" preserveAspectRatio="none" result="map"/>
-        <feDisplacementMap in="SourceGraphic" in2="map" scale="28" xChannelSelector="R" yChannelSelector="G"/>
-      </filter>
-    </defs>
-  </svg>
   <div id="cover-root" data-composition-id="lotus_cover" data-width="1080" data-height="1920" data-duration="0.1">
     <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
-    <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
-    <div class="z2-spotlight"></div>
-{z3_cutout_html}
+    <div class="z2-vignette"></div>
+    <div class="z2-grid-hud"></div>
+    {z3_cutout_html}
     <div class="cover-safe-box">
       <div class="top-bar">
-        <span class="crimson-pill">{status_pill}</span>
+        <div class="pill-wrap">
+          <span class="crimson-pill"><span class="live-dot"></span>{status_pill}</span>
+          <span class="season-tag">2026/27</span>
+        </div>
         <span class="brand">LOTUS XI</span>
       </div>
       <div class="hero-card">
+        <div class="hero-accent-bar"></div>
+        <div class="hero-sheen"></div>
         <span class="hero-badge">{hero_badge}</span>
-        <div class="hero-title">{cover_headline}</div>
+        <div class="hero-title">{headline_html}</div>
+        <div class="telemetry-strip">{telemetry_html}</div>
       </div>
     </div>
   </div>
@@ -224,7 +403,7 @@ def _paste_cutout_anchored(canvas: Image.Image, cutout_path: Path, box_x: int, b
         new_h = max(1, int(co.height * scale))
         co = co.resize((new_w, new_h), Image.Resampling.LANCZOS)
         cx = box_x + (box_w - new_w) // 2
-        cy = box_y + (box_h - new_h)  # Bottom-anchored behind hero card
+        cy = box_y + (box_h - new_h)
         canvas.alpha_composite(co, (cx, cy))
     except Exception:
         pass
@@ -235,7 +414,8 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     w, h = 1080, 1920
     bg_path = build_dir / str(manifest.payload.get("bg_image", "assets/bg_stadium.jpg"))
     if bg_path.exists():
-        canvas = Image.open(bg_path).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+        bg = Image.open(bg_path).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+        canvas = bg.filter(ImageFilter.GaussianBlur(radius=3))
     else:
         canvas = Image.new("RGBA", (w, h), (10, 16, 30, 255))
 
@@ -248,141 +428,133 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     left_rel = str(p.get("left_cutout", "")).strip()
     right_rel = str(p.get("right_cutout", "")).strip()
     if manifest.format_id == "F5" and left_rel and right_rel:
-        _paste_cutout_anchored(canvas, build_dir / left_rel, 40, 325, 490, 700)
-        _paste_cutout_anchored(canvas, build_dir / right_rel, 550, 325, 490, 700)
+        _paste_cutout_anchored(canvas, build_dir / left_rel, 24, 265, 510, 815)
+        _paste_cutout_anchored(canvas, build_dir / right_rel, 546, 265, 510, 815)
     else:
-        cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
-        _paste_cutout_anchored(canvas, build_dir / cutout_rel, 80, 315, 920, 740)
+        cutout_path = build_dir / str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
+        _paste_cutout_anchored(canvas, cutout_path, 60, 245, 960, 845)
 
-    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    # Top glass pill
+    draw.rounded_rectangle([72, 185, 1008, 261], radius=38, fill=(12, 18, 32, 195), outline=(255, 255, 255, 70), width=2)
+    draw.rounded_rectangle([94, 199, 285, 247], radius=24, fill=(220, 38, 38, 255))
 
-    draw.rounded_rectangle([120, 300, 888, 372], radius=36, fill=(12, 18, 32, 175), outline=(255, 255, 255, 70), width=2)
-    draw.rounded_rectangle([136, 312, 340, 360], radius=24, fill=(220, 38, 38, 255))
+    # Hero Liquid Glass card
+    draw.rounded_rectangle([72, 1020, 1008, 1430], radius=36, fill=(12, 18, 32, 225), outline=(255, 255, 255, 72), width=2)
+    draw.rounded_rectangle([240, 1020, 840, 1026], radius=3, fill=(250, 204, 21, 255))
+    draw.rounded_rectangle([310, 1054, 770, 1118], radius=16, fill=(250, 204, 21, 255))
 
-    draw.rounded_rectangle([120, 900, 888, 1240], radius=32, fill=(12, 18, 32, 195), outline=(255, 255, 255, 85), width=2)
-    draw.line([(152, 901), (856, 901)], fill=(255, 255, 255, 165), width=2)
-    draw.rounded_rectangle([320, 932, 688, 996], radius=18, fill=(250, 204, 21, 255))
+    try:
+        font_pill = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
+        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34)
+        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 60)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 20)
+    except Exception:
+        font_pill = font_badge = font_title = font_sub = ImageFont.load_default()
 
-    font_candidates = [
-        "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ]
-    font_path = next((fp for fp in font_candidates if Path(fp).exists()), None)
-    f_pill = ImageFont.truetype(font_path, 22) if font_path else ImageFont.load_default()
-    f_brand = ImageFont.truetype(font_path, 18) if font_path else ImageFont.load_default()
-    f_badge = ImageFont.truetype(font_path, 34) if font_path else ImageFont.load_default()
-    f_title = ImageFont.truetype(font_path, 52) if font_path else ImageFont.load_default()
-
-    status_pill, hero_badge, headline = _format_cover_defaults(manifest)
-
-    draw.text((238, 336), status_pill, fill=(255, 255, 255, 255), font=f_pill, anchor="mm")
-    draw.text((810, 336), "LOTUS XI", fill=(241, 245, 249, 195), font=f_brand, anchor="mm")
-    draw.text((504, 964), hero_badge[:18], fill=(15, 23, 42, 255), font=f_badge, anchor="mm")
+    status_pill, cover_badge, headline, sub_telemetry, _ = _format_cover_metadata(manifest)
+    draw.text((120, 211), status_pill.upper(), fill=(255, 255, 255, 255), font=font_pill)
+    draw.text((850, 211), "LOTUS XI", fill=(241, 245, 249, 230), font=font_pill)
+    draw.text((540, 1086), cover_badge.upper(), fill=(10, 14, 24, 255), font=font_badge, anchor="mm")
 
     words = headline.upper().split()
     lines, cur = [], ""
-    for wd in words:
-        cand = f"{cur} {wd}".strip()
-        if len(cand) <= 18:
-            cur = cand
+    for w_tok in words:
+        if len(cur) + len(w_tok) + 1 <= 20:
+            cur = f"{cur} {w_tok}".strip()
         else:
-            if cur:
-                lines.append(cur)
-            cur = wd
+            lines.append(cur)
+            cur = w_tok
     if cur:
         lines.append(cur)
-    lines = lines[:3]
-    start_y = 1042 if len(lines) <= 2 else 1020
-    for idx, ln in enumerate(lines):
-        draw.text((504, start_y + idx * 64), ln, fill=(255, 255, 255, 255), font=f_title, anchor="mm")
+    y_txt = 1190 if len(lines) <= 2 else 1165
+    for ln in lines[:3]:
+        draw.text((540, y_txt), ln, fill=(255, 255, 255, 255), font=font_title, anchor="mm")
+        y_txt += 72
 
-    final = Image.alpha_composite(canvas, overlay).convert("RGB")
+    draw.rounded_rectangle([112, 1345, 968, 1402], radius=16, fill=(255, 255, 255, 20), outline=(255, 255, 255, 40), width=1)
+    draw.text((540, 1374), sub_telemetry.upper()[:56], fill=(103, 232, 249, 255), font=font_sub, anchor="mm")
+
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    final.save(out_png, format="PNG", optimize=True, compress_level=9)
+    canvas.convert("RGB").save(out_png, format="PNG", optimize=True)
     return out_png
 
 
-def _enforce_under_2mb(img_path: Path, is_png: bool) -> None:
-    if not img_path.exists() or img_path.stat().st_size <= MAX_COVER_BYTES:
+def _enforce_png_budget(png_path: Path, max_bytes: int = MAX_COVER_BYTES) -> None:
+    if png_path.stat().st_size <= max_bytes:
         return
-    im = Image.open(img_path).convert("RGB")
-    if is_png:
+    im = Image.open(png_path).convert("RGB")
+    im.save(png_path, format="PNG", optimize=True, compress_level=9)
+    if png_path.stat().st_size > max_bytes:
         im_q = im.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
-        im_q.save(img_path, format="PNG", optimize=True, compress_level=9)
-    else:
-        for q in (88, 82, 76, 70):
-            im.save(img_path, format="JPEG", quality=q, optimize=True)
-            if img_path.stat().st_size <= MAX_COVER_BYTES:
-                break
+        im_q.save(png_path, format="PNG", optimize=True, compress_level=9)
+
+
+def _export_jpg_variants(png_path: Path, out_dir: Path, slug: str) -> tuple[Path, Path]:
+    im = Image.open(png_path).convert("RGB")
+
+    jpg_cover = out_dir / f"{slug}_thumb_cover.jpg"
+    q = 92
+    while q >= 72:
+        im.save(jpg_cover, format="JPEG", quality=q, optimize=True, progressive=True)
+        if jpg_cover.stat().st_size <= MAX_COVER_BYTES:
+            break
+        q -= 6
+
+    w, h = im.size
+    target_h = int(w * 5 / 4)  # 1350px
+    top = max(0, (h - target_h) // 2 - 40)
+    crop_4x5 = im.crop((0, top, w, min(h, top + target_h))).resize((1080, 1350), Image.Resampling.LANCZOS)
+    jpg_carousel = out_dir / f"{slug}_carousel_slide1_4x5.jpg"
+    crop_4x5.save(jpg_carousel, format="JPEG", quality=92, optimize=True, progressive=True)
+    return jpg_cover, jpg_carousel
 
 
 def generate_multiplatform_covers(
     manifest: TimelineManifest,
     build_dir: str | Path,
-    out_dir: str | Path,
+    output_dir: str | Path,
     use_hyperframes: bool = True,
 ) -> Dict[str, str]:
-    """Generate 1080x1920 PNG, 1080x1920 JPG (<2MB), and 1080x1350 4:5 IG Carousel JPG."""
-    bd = Path(build_dir)
-    od = Path(out_dir)
-    od.mkdir(parents=True, exist_ok=True)
+    """Generate thumb_cover.png, thumb_cover.jpg, and carousel_slide1_4x5.jpg."""
+    bdir = Path(build_dir)
+    odir = Path(output_dir)
+    odir.mkdir(parents=True, exist_ok=True)
+    slug = manifest.slug
 
-    thumb_html = build_cover_html(manifest, bd)
-    thumb_proj = thumb_html.parent
+    thumb_html = build_cover_html(manifest, bdir)
+    thumb_assets = thumb_html.parent / "assets"
+    src_assets = bdir / "assets"
+    if src_assets.exists() and not thumb_assets.exists():
+        os.symlink(src_assets.resolve(), thumb_assets)
 
-    src_assets = bd / "assets"
-    dst_assets = thumb_proj / "assets"
-    if src_assets.exists() and not dst_assets.exists():
-        try:
-            os.symlink(src_assets.resolve(), dst_assets)
-        except OSError:
-            import shutil
-            shutil.copytree(src_assets, dst_assets, dirs_exist_ok=True)
+    out_png = odir / f"{slug}_thumb_cover.png"
+    rendered = False
 
-    out_png = od / f"{manifest.slug}_thumb_cover.png"
-    out_jpg = od / f"{manifest.slug}_thumb_cover.jpg"
-    out_carousel = od / f"{manifest.slug}_carousel_slide1_4x5.jpg"
-
-    rendered_via_hf = False
     if use_hyperframes:
         try:
-            env = os.environ.copy()
-            env["HYPERFRAMES_NO_TELEMETRY"] = "1"
-            subprocess.run(
-                ["npx", "--no-install", "hyperframes", "snapshot", str(thumb_proj), "--at", "0"],
-                cwd=str(thumb_proj),
-                env=env,
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            snaps = sorted((thumb_proj / ".hyperframes" / "artifacts" / "snapshots").glob("*.png"))
-            if snaps:
-                Image.open(snaps[0]).convert("RGB").save(out_png, format="PNG", optimize=True, compress_level=9)
-                rendered_via_hf = True
-        except Exception as exc:
-            print(f"[thumbnail_gen] HyperFrames snapshot unavailable ({exc}); using Pillow cover renderer.")
+            cmd = [
+                "npx", "hyperframes", "snapshot",
+                str(thumb_html.parent),
+                "--at", "0",
+                "-o", str(out_png),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode == 0 and out_png.exists() and out_png.stat().st_size > 10_000:
+                rendered = True
+        except Exception:
+            rendered = False
 
-    if not rendered_via_hf:
-        _render_cover_pillow_fallback(manifest, bd, out_png)
+    if not rendered:
+        _render_cover_pillow_fallback(manifest, bdir, out_png)
 
-    _enforce_under_2mb(out_png, is_png=True)
-
-    im_rgb = Image.open(out_png).convert("RGB")
-    im_rgb.save(out_jpg, format="JPEG", quality=92, optimize=True)
-    _enforce_under_2mb(out_jpg, is_png=False)
-
-    # 4:5 Instagram Carousel Slide 1 (1080x1350 crop anchored to y=200..1550)
-    crop_4x5 = im_rgb.crop((0, 200, 1080, 1550))
-    crop_4x5.save(out_carousel, format="JPEG", quality=92, optimize=True)
+    _enforce_png_budget(out_png)
+    jpg_cover, jpg_carousel = _export_jpg_variants(out_png, odir, slug)
 
     return {
         "thumb_cover_png": str(out_png),
-        "thumb_cover_jpg": str(out_jpg),
-        "thumb_png": str(out_png),
-        "thumb_jpg": str(out_jpg),
-        "carousel_4x5_jpg": str(out_carousel),
-        "engine": "hyperframes_snapshot" if rendered_via_hf else "pillow_fallback",
+        "thumb_cover_jpg": str(jpg_cover),
+        "carousel_slide1_4x5_jpg": str(jpg_carousel),
+        "png_bytes": str(out_png.stat().st_size),
+        "jpg_bytes": str(jpg_cover.stat().st_size),
     }
