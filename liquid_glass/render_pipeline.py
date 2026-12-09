@@ -27,7 +27,7 @@ from .audio_master import generate_all_audio_assets, master_manifest_audio
 from .geometry_gate import validate_manifest_geometry
 from .hf_compiler import compile_hyperframes_html
 from .lens_map_gen import generate_all_standard_lens_maps
-from .rights_matting import matte_subject_birefnet, search_wikimedia_editorial_photo
+from .rights_matting import download_wikimedia_photo, matte_subject_birefnet, search_wikimedia_editorial_photo
 from .thumbnail_gen import generate_multiplatform_covers
 from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
 
@@ -42,17 +42,19 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     cutout_rel = str(p.get("hero_cutout", "assets/hero_cutout.png"))
     cutout_abs = project_dir / cutout_rel
     if allow_network and subject_query and not cutout_abs.exists():
-        meta = search_wikimedia_editorial_photo(subject_query)
+        try:
+            meta = search_wikimedia_editorial_photo(subject_query)
+        except Exception as exc:
+            print(f"[render_pipeline] Wikimedia search warning: {exc}")
+            meta = None
         if meta:
-            import requests
-
             raw_photo = assets_dir / "raw_subject_photo.jpg"
-            r = requests.get(meta.url, headers={"User-Agent": "LotusXI-EditorialBot/33.0"}, timeout=30)
-            r.raise_for_status()
-            raw_photo.write_bytes(r.content)
-            matte_subject_birefnet(raw_photo, cutout_abs)
-            if meta.attribution_line not in manifest.description:
-                manifest.description = manifest.description.rstrip() + f"\n\n{meta.attribution_line}"
+            if download_wikimedia_photo(meta, raw_photo):
+                matte_subject_birefnet(raw_photo, cutout_abs)
+                if meta.attribution_line not in manifest.description:
+                    manifest.description = manifest.description.rstrip() + f"\n\n{meta.attribution_line}"
+            else:
+                print(f"[render_pipeline] Wikimedia download rate-limited for {meta.title}; continuing without cutout.")
 
     # Ensure background image exists
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))

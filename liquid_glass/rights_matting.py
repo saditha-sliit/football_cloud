@@ -12,10 +12,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import time
 from typing import Dict, List, Optional
 
 from PIL import Image
 import requests
+
+WIKIMEDIA_USER_AGENT = "LotusXI-EditorialBot/33.0 (https://github.com/saditha-sliit/football_cloud; lotusxi.editorial@gmail.com) python-requests"
 
 PREFERRED_LICENSES = ("cc0", "public domain", "pd", "cc by ", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0")
 FALLBACK_LICENSES = ("cc by-sa", "cc-by-sa")
@@ -47,6 +50,7 @@ class EditorialPhotoMeta:
     license_short: str
     license_url: str
     attribution_line: str
+    thumb_url: str = ""
 
 
 def club_to_3letter(club_name: str) -> str:
@@ -68,7 +72,7 @@ def search_wikimedia_editorial_photo(
 ) -> Optional[EditorialPhotoMeta]:
     """Fetch highest-ranked rights-safe Wikimedia Commons photo (preferring CC0/PD/CC BY)."""
     api = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": "LotusXI-EditorialBot/33.0 (https://youtube.com/@LotusXIFootball)"}
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
     params = {
         "action": "query",
         "format": "json",
@@ -78,6 +82,7 @@ def search_wikimedia_editorial_photo(
         "gsrlimit": 12,
         "prop": "imageinfo",
         "iiprop": "url|size|extmetadata",
+        "iiurlwidth": 1600,
     }
     resp = requests.get(api, params=params, headers=headers, timeout=20)
     resp.raise_for_status()
@@ -112,6 +117,7 @@ def search_wikimedia_editorial_photo(
             license_short=lic_short or "CC BY",
             license_url=lic_url,
             attribution_line=f"Photo: {artist} ({lic_short}) via Wikimedia Commons",
+            thumb_url=str(ii.get("thumburl", "")),
         )
         if any(tok in lic_low for tok in PREFERRED_LICENSES) and "sa" not in lic_low:
             preferred.append(meta)
@@ -148,3 +154,28 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
         cropped = img.crop((left, 0, left + target_w, h))
         cropped.save(out)
         return out
+
+
+def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
+    """Download Wikimedia editorial photo with RFC User-Agent, 1600px CDN thumb preference, and 429 backoff."""
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT, "Accept": "image/*"}
+    candidate_urls = [u for u in (meta.thumb_url, meta.url) if u]
+    for url in candidate_urls:
+        for attempt in range(4):
+            try:
+                r = requests.get(url, headers=headers, timeout=30)
+                if r.status_code in (429, 503):
+                    retry_after = int(r.headers.get("Retry-After", 0) or 0)
+                    wait_s = max(retry_after, 2 ** (attempt + 1))
+                    print(f"[rights_matting] HTTP {r.status_code} on {url[:70]}... retrying in {wait_s}s")
+                    time.sleep(wait_s)
+                    continue
+                r.raise_for_status()
+                if len(r.content) > 4096:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(r.content)
+                    return True
+            except Exception as exc:
+                print(f"[rights_matting] download attempt {attempt + 1} error: {exc}")
+                time.sleep(2 ** attempt)
+    return False
