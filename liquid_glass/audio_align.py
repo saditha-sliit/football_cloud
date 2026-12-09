@@ -174,21 +174,19 @@ def align_words_post_trim(
     display_script: str,
     model_size: str = "base",
 ) -> List[WordTiming]:
-    """Run stable-ts + faster-whisper strictly AFTER silenceremove to recover exact ms timestamps."""
+    """Run faster-whisper (int8 CPU, zero PyTorch/CUDA bloat) strictly AFTER silenceremove."""
     try:
-        import stable_whisper
+        from faster_whisper import WhisperModel
 
-        model = stable_whisper.load_faster_whisper(model_size, device="cpu", compute_type="int8")
-        result = model.transcribe(
+        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        segments, _info = model.transcribe(
             str(trimmed_wav),
-            vad=True,
-            suppress_silence=True,
-            suppress_word_ts=True,
+            vad_filter=True,
             word_timestamps=True,
         )
         timings: List[WordTiming] = []
-        for seg in result.segments:
-            for w in seg.words:
+        for seg in segments:
+            for w in (seg.words or []):
                 token = str(w.word).strip()
                 if not token:
                     continue
@@ -198,7 +196,7 @@ def align_words_post_trim(
         if timings:
             return _map_clean_display_words(timings, display_script)
     except Exception as exc:
-        print(f"[audio_align] stable-ts unavailable or failed ({exc}); using proportional post-trim fallback.")
+        print(f"[audio_align] faster-whisper unavailable or failed ({exc}); using proportional post-trim fallback.")
 
     # Deterministic proportional fallback using exact ffprobe duration of trimmed audio
     dur_ms = probe_duration_ms(trimmed_wav)
