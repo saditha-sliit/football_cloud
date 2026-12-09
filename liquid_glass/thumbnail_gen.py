@@ -249,6 +249,16 @@ def generate_multiplatform_covers(
 
     captured = False
     if use_hyperframes:
+        import shutil as _shutil
+
+        thumb_proj = bd / "thumb_project"
+        thumb_proj.mkdir(parents=True, exist_ok=True)
+        _shutil.copy2(thumb_html, thumb_proj / "index.html")
+        src_assets = bd / "assets"
+        dst_assets = thumb_proj / "assets"
+        if src_assets.exists() and not dst_assets.exists():
+            _shutil.copytree(src_assets, dst_assets)
+
         env = os.environ.copy()
         env["HYPERFRAMES_NO_TELEMETRY"] = "1"
         res = subprocess.run(
@@ -257,18 +267,20 @@ def generate_multiplatform_covers(
                 "--no-install",
                 "hyperframes",
                 "snapshot",
-                str(thumb_html),
+                str(thumb_proj),
                 "--at",
                 "0",
-                "--out",
-                str(png_path),
             ],
-            cwd=str(bd),
+            cwd=str(thumb_proj),
             env=env,
             capture_output=True,
             text=True,
         )
-        captured = res.returncode == 0 and png_path.exists()
+        snaps_dir = thumb_proj / ".hyperframes" / "artifacts" / "snapshots"
+        snap_pngs = sorted(snaps_dir.glob("*.png")) if snaps_dir.exists() else []
+        if res.returncode == 0 and snap_pngs:
+            _shutil.copy2(snap_pngs[0], png_path)
+            captured = png_path.exists()
 
     if not captured:
         _render_cover_pillow_fallback(manifest, bd, png_path)

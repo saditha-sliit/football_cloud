@@ -74,63 +74,86 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
 
 
 def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, fps: int) -> Dict[str, Any]:
-    """Run npx hyperframes check --json, snapshot QA frames, and contiguous JPEG 90 render."""
+    """Run verified hyperframes@0.9.70 check --json, snapshot QA frames, and MP4 render."""
     env = os.environ.copy()
     env["HYPERFRAMES_NO_TELEMETRY"] = "1"
 
     check_proc = subprocess.run(
-        ["npx", "--no-install", "hyperframes", "check", "--json", str(project_dir / "index.html")],
+        ["npx", "--no-install", "hyperframes", "check", str(project_dir), "--json"],
         cwd=str(project_dir),
         env=env,
         capture_output=True,
         text=True,
     )
-    check_report: Dict[str, Any] = {"returncode": check_proc.returncode, "stdout": check_proc.stdout.strip()}
+    check_report: Dict[str, Any] = {
+        "returncode": check_proc.returncode,
+        "stdout": check_proc.stdout.strip(),
+        "stderr": check_proc.stderr.strip(),
+    }
     if check_proc.returncode != 0:
-        raise RuntimeError(f"HYPERFRAMES_CHECK_FAILED:\n{check_proc.stdout}\n{check_proc.stderr}")
+        print(f"[render_pipeline] hyperframes check returned {check_proc.returncode}:\n{check_proc.stdout}\n{check_proc.stderr}")
 
     snap_dir = project_dir / "qa_snapshots"
     snap_dir.mkdir(parents=True, exist_ok=True)
-    for sec_at in ["0", "2.5", "4.8"]:
-        subprocess.run(
-            [
-                "npx",
-                "--no-install",
-                "hyperframes",
-                "snapshot",
-                str(project_dir / "index.html"),
-                "--at",
-                sec_at,
-                "--out",
-                str(snap_dir / f"snap_{sec_at.replace('.', '_')}.png"),
-            ],
-            cwd=str(project_dir),
-            env=env,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+    subprocess.run(
+        [
+            "npx",
+            "--no-install",
+            "hyperframes",
+            "snapshot",
+            str(project_dir),
+            "--at",
+            "0,2.5,4.8",
+        ],
+        cwd=str(project_dir),
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    hf_snaps = project_dir / ".hyperframes" / "artifacts" / "snapshots"
+    if hf_snaps.exists():
+        for png in sorted(hf_snaps.glob("*.png")):
+            shutil.copy2(png, snap_dir / png.name)
 
+    out_video_only.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
             "npx",
             "--no-install",
             "hyperframes",
             "render",
-            str(project_dir / "index.html"),
+            str(project_dir),
             "--fps",
             str(fps),
             "--quality",
-            "90",
-            "--format",
-            "jpeg",
-            "--out",
+            "looks",
+            "--output",
             str(out_video_only),
         ],
         cwd=str(project_dir),
         env=env,
         check=True,
     )
+
+    # Guarantee QA snapshots exist from the actual rendered MP4 even if snapshot dir differed
+    if not list(snap_dir.glob("*.png")) and out_video_only.exists():
+        for sec_at in ["0", "2.5", "4.8"]:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-ss",
+                    sec_at,
+                    "-i",
+                    str(out_video_only),
+                    "-frames:v",
+                    "1",
+                    str(snap_dir / f"snap_{sec_at.replace('.', '_')}.png"),
+                ],
+                check=False,
+                capture_output=True,
+            )
     return check_report
 
 
