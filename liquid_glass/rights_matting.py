@@ -374,20 +374,24 @@ def _feathered_oval_fallback(in_image: str | Path, out: Path) -> Path:
     return out
 
 
-def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_sec: int = 90) -> Path:
-    """Matte subject with BiRefNet-general -> fast ISNet-general-use fallback -> feathered alpha fallback."""
+def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_sec: int = 45) -> Path:
+    """Matte subject with fast ISNet-general-use (~4s CPU, crisp edges) -> u2net fallback -> feathered alpha.
+
+    Uses non-blocking executor shutdown on timeout so a stalled ONNX call can never hang or OOM CI.
+    """
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
     img = Image.open(in_image).convert("RGBA")
-    img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    img.thumbnail((960, 960), Image.Resampling.LANCZOS)
 
-    for model_name, t_limit in (("birefnet-general", timeout_sec), ("isnet-general-use", 45)):
+    for model_name, t_limit in (("isnet-general-use", timeout_sec), ("u2net", 35)):
         t0 = time.monotonic()
+        pool = ThreadPoolExecutor(max_workers=1)
         try:
             print(f"[rights_matting] Running {model_name} on {img.size[0]}x{img.size[1]}...", flush=True)
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(_run_rembg_model, img, model_name)
-                cutout = fut.result(timeout=t_limit)
+            fut = pool.submit(_run_rembg_model, img, model_name)
+            cutout = fut.result(timeout=t_limit)
+            pool.shutdown(wait=False)
 
             bbox = cutout.getbbox()
             if bbox:
@@ -397,6 +401,7 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_se
             print(f"[rights_matting] {model_name} completed in {time.monotonic() - t0:.1f}s -> {out.name}", flush=True)
             return out
         except (FuturesTimeoutError, Exception) as exc:
+            pool.shutdown(wait=False, cancel_futures=True)
             print(f"[rights_matting] {model_name} skipped/timed out ({type(exc).__name__}: {exc}).", flush=True)
 
     print("[rights_matting] Falling back to feathered alpha crop.", flush=True)

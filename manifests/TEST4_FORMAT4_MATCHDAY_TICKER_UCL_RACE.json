@@ -11,18 +11,16 @@
     "hook_headline": "ONE POINT SEPARATES TOP 4",
     "kit_context": "club",
     "photo_style": "action",
-    "wikimedia_subject_query": "Mohamed Salah Liverpool match celebration",
+    "wikimedia_subject_query": "Mohamed Salah",
     "wikimedia_boost_keywords": [
       "liverpool",
       "anfield",
-      "champions league",
       "match",
-      "celebration",
+      "celebrat",
       "2024",
-      "2025",
-      "2026"
+      "2025"
     ],
-    "wikimedia_bg_query": "Anfield Liverpool stadium pitch interior match",
+    "wikimedia_bg_query": "Anfield stadium",
     "bg_image": "assets/bg_stadium.jpg",
     "hero_cutout": "assets/hero_cutout.png",
     "standings_rows": [
@@ -94,11 +92,16 @@
     "voiceover_script": "The Champions League top-eight race just hit boiling point with two matchdays left. Liverpool lead on eighteen points, Barcelona sit second on sixteen, with Arsenal and Inter locked on fifteen. Right behind them, Bayern and Real Madrid hold thirteen, while Atalanta and Leverkusen fight to stay inside the top eight on twelve. Next up, Barcelona face Bayern in a massive six-pointer. Who finishes number one?",
     "bg_boost_keywords": [
       "anfield",
-      "liverpool",
+      "san siro",
+      "emirates",
       "pitch",
       "match",
-      "kop",
       "night"
+    ],
+    "wikimedia_bg_queries": [
+      "Anfield stadium",
+      "San Siro stadium",
+      "Emirates Stadium"
     ]
   }
 }

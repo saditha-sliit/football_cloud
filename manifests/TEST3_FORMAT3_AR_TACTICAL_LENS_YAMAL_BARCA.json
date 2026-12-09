@@ -12,18 +12,16 @@
     "target_club_code": "BAR",
     "kit_context": "club",
     "photo_style": "action",
-    "wikimedia_subject_query": "Lamine Yamal FC Barcelona match",
+    "wikimedia_subject_query": "Lamine Yamal",
     "wikimedia_boost_keywords": [
-      "fc barcelona",
       "barcelona",
       "barca",
       "laliga",
       "match",
       "2024",
-      "2025",
-      "2026"
+      "2025"
     ],
-    "wikimedia_bg_query": "Estadi Olimpic Lluis Companys Barcelona football match pitch",
+    "wikimedia_bg_query": "Estadi Olimpic Barcelona",
     "bg_image": "assets/bg_stadium.jpg",
     "hero_cutout": "assets/hero_cutout.png",
     "pitch_subtitle": "3D HALF-SPACE OVERLOAD • 4-2-3-1",
@@ -54,10 +52,15 @@
     "bg_boost_keywords": [
       "barcelona",
       "montjuic",
-      "olimpic",
+      "camp nou",
       "pitch",
       "match",
       "night"
+    ],
+    "wikimedia_bg_queries": [
+      "Estadi Olimpic Barcelona",
+      "Camp Nou",
+      "FC Barcelona match"
     ]
   }
 }

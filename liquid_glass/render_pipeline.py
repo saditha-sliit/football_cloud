@@ -101,27 +101,34 @@ def _fetch_and_matte_slot(
             print(f"[render_pipeline] Exact Wikimedia file warning ({wiki_file}): {exc}", flush=True)
 
     if not downloaded and query:
-        try:
-            cands = search_wikimedia_editorial_candidates(
-                query=query,
-                prefer_portrait=True,
-                boost_keywords=boost_keywords,
-                kit_context=kit_context,
-                photo_style=photo_style,
-                exclude_titles=used_titles,
-            )
-            if not cands and used_titles:
-                # Relax dedup only if zero unused candidates exist
+        # Try exact query first, then automatically shorten to first 2 words (player name) if Wikimedia returns 0
+        words = query.split()
+        query_cascade = [query]
+        if len(words) > 2:
+            query_cascade.append(" ".join(words[:2]))
+        cands = []
+        for q_try in query_cascade:
+            try:
                 cands = search_wikimedia_editorial_candidates(
-                    query=query,
+                    query=q_try,
                     prefer_portrait=True,
                     boost_keywords=boost_keywords,
                     kit_context=kit_context,
                     photo_style=photo_style,
+                    exclude_titles=used_titles,
                 )
-        except Exception as exc:
-            print(f"[render_pipeline] Wikimedia search warning ({query}): {exc}", flush=True)
-            cands = []
+                if not cands and used_titles:
+                    cands = search_wikimedia_editorial_candidates(
+                        query=q_try,
+                        prefer_portrait=True,
+                        boost_keywords=boost_keywords,
+                        kit_context=kit_context,
+                        photo_style=photo_style,
+                    )
+                if cands:
+                    break
+            except Exception as exc:
+                print(f"[render_pipeline] Wikimedia search warning ({q_try}): {exc}", flush=True)
 
         for meta in cands[:6]:
             if download_wikimedia_photo(meta, raw_photo):
@@ -205,44 +212,92 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                 s_abs.parent.mkdir(parents=True, exist_ok=True)
                 _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(s_abs, format="PNG")
 
-    # Unique Z1 stadium / match background photo (deduplicated across batch)
+    # Multi-Background Z1 Fetcher: 3 distinct topic-matched color stadium/match backgrounds (bg_1..bg_3)
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
-    if allow_network and not bg_abs.exists():
-        bg_query = str(p.get("wikimedia_bg_query", "football stadium night match"))
-        used_titles = _load_used_wikimedia_titles(project_dir)
-        try:
-            bg_boost = p.get("bg_boost_keywords") or []
-            bg_cands = search_wikimedia_editorial_candidates(
-                bg_query,
-                min_width=1000,
-                min_height=650,
-                boost_keywords=bg_boost,
-                kit_context="any",
-                photo_style="stadium",
-                exclude_titles=used_titles,
-            )
-            if not bg_cands and used_titles:
-                bg_cands = search_wikimedia_editorial_candidates(
-                    bg_query, min_width=1000, min_height=650, kit_context="any", photo_style="stadium"
-                )
-            for bg_meta in bg_cands[:5]:
-                if download_wikimedia_photo(bg_meta, bg_abs):
-                    if is_grayscale_image(bg_abs):
-                        bg_abs.unlink(missing_ok=True)
-                        continue
-                    from PIL import Image as _BgImage, ImageOps as _BgOps
+    bg_queries: list[str] = []
+    if isinstance(p.get("wikimedia_bg_queries"), list):
+        bg_queries.extend([str(q).strip() for q in p["wikimedia_bg_queries"] if str(q).strip()])
+    if p.get("wikimedia_bg_query"):
+        bg_queries.append(str(p["wikimedia_bg_query"]).strip())
+    # Reliable short 2-3 word stadium fallbacks so Z1 NEVER drops to an empty gradient
+    bg_queries.extend(["Camp Nou", "Santiago Bernabeu", "Anfield stadium", "Allianz Arena", "football stadium night"])
+    bg_boost = p.get("bg_boost_keywords") or []
 
-                    _im = _BgImage.open(bg_abs).convert("RGB")
-                    _im = _BgOps.fit(_im, (1080, 1920), method=_BgImage.Resampling.LANCZOS, centering=(0.5, 0.35))
-                    _im.save(bg_abs, format="JPEG", quality=90)
-                    _record_used_wikimedia_title(project_dir, bg_meta.title)
-                    print(f"[render_pipeline] Selected unique stadium BG: {bg_meta.title}", flush=True)
-                    if bg_meta.attribution_line not in manifest.description:
-                        manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
-                    break
-        except Exception as exc:
-            print(f"[render_pipeline] Stadium BG fetch warning: {exc}", flush=True)
+    bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]
+    fetched_bgs: list[Path] = []
+
+    if allow_network:
+        used_titles = _load_used_wikimedia_titles(project_dir)
+        pool_cands = []
+        seen_t: set[str] = set()
+        for bq in bg_queries:
+            if len(pool_cands) >= 12:
+                break
+            words = bq.split()
+            q_tries = [bq] + ([" ".join(words[:2])] if len(words) > 2 else [])
+            for qt in q_tries:
+                try:
+                    hits = search_wikimedia_editorial_candidates(
+                        qt,
+                        min_width=900,
+                        min_height=600,
+                        boost_keywords=bg_boost,
+                        kit_context="any",
+                        photo_style="stadium",
+                        exclude_titles=used_titles | seen_t,
+                    )
+                    if not hits and used_titles:
+                        hits = search_wikimedia_editorial_candidates(
+                            qt,
+                            min_width=900,
+                            min_height=600,
+                            boost_keywords=bg_boost,
+                            kit_context="any",
+                            photo_style="stadium",
+                            exclude_titles=seen_t,
+                        )
+                    for h in hits[:4]:
+                        tl = h.title.strip().lower()
+                        if tl not in seen_t:
+                            seen_t.add(tl)
+                            pool_cands.append(h)
+                    if hits:
+                        break
+                except Exception as exc:
+                    print(f"[render_pipeline] Stadium BG search warning ({qt}): {exc}", flush=True)
+
+        cand_idx = 0
+        for slot_path in bg_slots:
+            if slot_path.exists():
+                fetched_bgs.append(slot_path)
+                continue
+            while cand_idx < len(pool_cands):
+                bg_meta = pool_cands[cand_idx]
+                cand_idx += 1
+                if download_wikimedia_photo(bg_meta, slot_path):
+                    if is_grayscale_image(slot_path):
+                        slot_path.unlink(missing_ok=True)
+                        continue
+                    try:
+                        from PIL import Image as _BgImage, ImageOps as _BgOps
+
+                        _im = _BgImage.open(slot_path).convert("RGB")
+                        _im = _BgOps.fit(_im, (1080, 1920), method=_BgImage.Resampling.LANCZOS, centering=(0.5, 0.35))
+                        _im.save(slot_path, format="JPEG", quality=90)
+                        _record_used_wikimedia_title(project_dir, bg_meta.title)
+                        fetched_bgs.append(slot_path)
+                        print(f"[render_pipeline] Selected BG {slot_path.name}: {bg_meta.title}", flush=True)
+                        if bg_meta.attribution_line not in manifest.description:
+                            manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
+                        break
+                    except Exception as exc:
+                        print(f"[render_pipeline] BG crop warning ({bg_meta.title}): {exc}", flush=True)
+                        slot_path.unlink(missing_ok=True)
+
+    # Guarantee bg_1..bg_3 and bg_abs all exist (reuse any downloaded BG before gradient fallback)
+    if fetched_bgs and not bg_abs.exists():
+        shutil.copy2(fetched_bgs[0], bg_abs)
 
     if not bg_abs.exists():
         import numpy as np
@@ -256,6 +311,11 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         rgb = np.stack([r, g, b], axis=-1)
         bg_abs.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(rgb, mode="RGB").save(bg_abs, quality=92)
+
+    for idx, slot_path in enumerate(bg_slots):
+        if not slot_path.exists():
+            src = fetched_bgs[idx % len(fetched_bgs)] if fetched_bgs else bg_abs
+            shutil.copy2(src, slot_path)
 
 
 def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, fps: int) -> Dict[str, Any]:

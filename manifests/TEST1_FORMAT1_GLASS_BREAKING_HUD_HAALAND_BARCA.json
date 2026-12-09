@@ -44,6 +44,30 @@
     "tactical_metric_b_val": "0.71",
     "verdict_question": "OVERPAY OR STEAL OF 2027?",
     "verdict_left": "OVERPAY",
-    "verdict_right": "BARGAIN"
+    "verdict_right": "BARGAIN",
+    "kit_context": "club",
+    "photo_style": "action",
+    "wikimedia_boost_keywords": [
+      "manchester city",
+      "city",
+      "match",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_bg_query": "Camp Nou",
+    "wikimedia_bg_queries": [
+      "Camp Nou",
+      "Etihad Stadium",
+      "FC Barcelona match"
+    ],
+    "bg_boost_keywords": [
+      "camp nou",
+      "etihad",
+      "pitch",
+      "night",
+      "match",
+      "stadium"
+    ]
   }
 }

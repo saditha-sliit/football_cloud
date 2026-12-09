@@ -9,7 +9,7 @@
     "header_title": "POST-MATCH PRESSER • DEC 2026",
     "speaker_name": "HANSI FLICK • BARCELONA",
     "subject_wikimedia_file": "File:2022 Hansi Flick (cropped).jpg",
-    "wikimedia_subject_query": "Hansi Flick Barcelona",
+    "wikimedia_subject_query": "Hansi Flick",
     "bg_image": "assets/bg_presser.jpg",
     "hero_cutout": "assets/portrait_cutout.png",
     "quote_clause_1": "We never fear any striker or any rumor around this club.",
@@ -18,12 +18,25 @@
     "reaction_cta": "FAIR OR DELUSIONAL?",
     "wikimedia_boost_keywords": [
       "barcelona",
-      "barca",
       "flick",
       "2024",
       "2025",
       "2026"
     ],
-    "wikimedia_bg_query": "Camp Nou FC Barcelona night stadium"
+    "wikimedia_bg_query": "Camp Nou",
+    "kit_context": "club",
+    "photo_style": "presser",
+    "wikimedia_bg_queries": [
+      "Camp Nou",
+      "Estadi Olimpic Barcelona",
+      "FC Barcelona stadium"
+    ],
+    "bg_boost_keywords": [
+      "camp nou",
+      "barcelona",
+      "night",
+      "pitch",
+      "stadium"
+    ]
   }
 }

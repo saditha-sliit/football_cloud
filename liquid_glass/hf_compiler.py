@@ -222,6 +222,39 @@ def _caption_callback_js(end_sec: float, elem_id: str) -> str:
     """
 
 
+
+def _bg_layers_html() -> str:
+    """Render 3 stacked Z1 full-bleed background layers for dynamic multi-scene crossfades."""
+    return (
+        '    <div class="z1-bg" id="z1-bg-0" style="background-image:url(\'assets/bg_1.jpg\');opacity:1;"></div>\n'
+        '    <div class="z1-bg" id="z1-bg-1" style="background-image:url(\'assets/bg_2.jpg\');opacity:0;"></div>\n'
+        '    <div class="z1-bg" id="z1-bg-2" style="background-image:url(\'assets/bg_3.jpg\');opacity:0;"></div>'
+    )
+
+
+def _bg_crossfade_js(duration_sec: float, is_loop: bool) -> str:
+    """GSAP timeline choreography for 3-scene Ken Burns zoom + smooth beat crossfades."""
+    t1 = round(duration_sec * 0.34, 3)
+    t2 = round(duration_sec * 0.68, 3)
+    xf = 0.75 if duration_sec >= 12.0 else 0.55
+    loop_back = ""
+    if is_loop:
+        t_reset = round(max(0.5, duration_sec - xf), 3)
+        loop_back = (
+            f'    tl.to("#z1-bg-2", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_reset});\n'
+            f'    tl.to("#z1-bg-0", {{ opacity: 1, scale: 1.00, duration: {xf}, ease: "power1.inOut" }}, {t_reset});\n'
+        )
+    return (
+        f'    // Dynamic 3-scene Z1 background Ken Burns + crossfade\n'
+        f'    tl.fromTo("#z1-bg-0", {{ scale: 1.00 }}, {{ scale: 1.07, duration: {t1 + xf:.3f}, ease: "none" }}, 0.0);\n'
+        f'    tl.to("#z1-bg-1", {{ opacity: 1, duration: {xf}, ease: "power1.inOut" }}, {t1});\n'
+        f'    tl.fromTo("#z1-bg-1", {{ scale: 1.06 }}, {{ scale: 1.00, duration: {t2 - t1 + xf:.3f}, ease: "none" }}, {t1});\n'
+        f'    tl.to("#z1-bg-2", {{ opacity: 1, duration: {xf}, ease: "power1.inOut" }}, {t2});\n'
+        f'    tl.fromTo("#z1-bg-2", {{ scale: 1.00 }}, {{ scale: 1.07, duration: {max(0.5, duration_sec - t2):.3f}, ease: "none" }}, {t2});\n'
+        + loop_back
+    )
+
+
 def _compile_format1_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
@@ -319,7 +352,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
@@ -453,6 +486,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     const CERTAINTY_PCT = {min(100, max(25, (certainty_stage + 1) * 25))};
 
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
     tl.fromTo("#f1-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f1-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
     tl.fromTo("#z3-hero", {{ scale: 1.04 }}, {{ scale: 1.07, duration: 2.0, ease: "none" }}, 0.0);
@@ -547,7 +581,7 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-portrait" style="left:190px;top:368px;width:700px;height:430px;">
@@ -594,6 +628,7 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
   <script>
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
     tl.fromTo("#z3-portrait", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 8.600, ease: "none" }}, 0.0);
     tl.to("#z3-portrait", {{ scale: 1.00, duration: 0.400, ease: "power2.inOut" }}, 8.600);
     tl.to("#f2-clause-1", {{ opacity: 1.0, duration: 2.800, ease: "power1.inOut" }}, 1.500);
@@ -708,7 +743,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
@@ -810,6 +845,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
 {springs_js}
     const WORDS = {words_json};
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
 
     tl.fromTo("#f3-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f3-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
@@ -960,7 +996,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:160px;top:350px;width:760px;height:760px;">
@@ -987,7 +1023,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
           <div class="sheen-overlay" id="f4-ladder-sheen"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;">LIVE TOP-8 LADDER</span>
-            <span id="f4-page-badge" style="padding:6px 16px;border-radius:14px;background:rgba(52,211,153,0.18);border:1px solid #34D399;font-size:18px;font-weight:800;color:#34D399;">TOP 8 • POS 1–4</span>
+            <span style="position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:190px;height:36px;"><span id="f4-badge-1" style="position:absolute;padding:6px 16px;border-radius:14px;background:rgba(52,211,153,0.18);border:1px solid #34D399;font-size:18px;font-weight:800;color:#34D399;white-space:nowrap;">TOP 8 • POS 1–4</span><span id="f4-badge-2" style="position:absolute;padding:6px 16px;border-radius:14px;background:rgba(103,232,249,0.18);border:1px solid #67E8F9;font-size:18px;font-weight:800;color:#67E8F9;white-space:nowrap;opacity:0;">TOP 8 • POS 5–8</span></span>
           </div>
           <div style="position:relative;flex:1;width:100%;">
             <div id="f4-window-1" style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;">
@@ -1036,6 +1072,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
 {springs_js}
     const WORDS = {words_json};
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
 
     tl.fromTo("#f4-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f4-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
@@ -1056,7 +1093,8 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     // Window 2: POS 5-8 (10.0s - 18.0s)
     if ({str(has_page2).lower()}) {{
       tl.to("#f4-window-1", {{ opacity: 0, x: -24, duration: 0.28 }}, 9.800);
-      tl.call(() => {{ const b = document.getElementById("f4-page-badge"); if (b) b.textContent = "TOP 8 • POS 5–8"; }}, null, 10.000);
+      tl.to("#f4-badge-1", {{ opacity: 0, duration: 0.22 }}, 9.850);
+      tl.to("#f4-badge-2", {{ opacity: 1, duration: 0.22 }}, 10.000);
       tl.set("#f4-window-2", {{ opacity: 1 }}, 10.050);
       for (let r = 4; r < 8; r++) {{
         if (document.getElementById(`f4-row-${{r}}`)) {{
@@ -1181,7 +1219,7 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     {f'<div class="z3-cutout-wrap" id="z3-hero" style="left:100px;top:340px;width:880px;height:460px;display:flex;justify-content:space-between;align-items:flex-start;"><img class="z3-cutout-img" src="{left_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /><img class="z3-cutout-img" src="{right_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /></div>' if (left_cutout_url and right_cutout_url) else f'<div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;"><img class="z3-cutout-img" src="{hero_url}" alt="" /></div>'}
@@ -1233,6 +1271,7 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
   <script>
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
     tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 11.4, ease: "none" }}, 0.0);
     tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 11.4);
     tl.fromTo("#f5-vs-badge", {{ scale: 0.90 }}, {{ scale: 1.06, duration: 0.40, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.10);
@@ -1314,7 +1353,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
   </svg>
 
   <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
-    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+{_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:430px;">
@@ -1365,6 +1404,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
   <script>
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
+{_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
     tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 9.4, ease: "none" }}, 0.0);
     tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 9.4);
     tl.fromTo("#f6-scoreline", {{ scale: 0.92 }}, {{ scale: 1.04, duration: 0.397, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.15);
