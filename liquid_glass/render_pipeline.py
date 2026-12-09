@@ -43,7 +43,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     cutout_abs = project_dir / cutout_rel
     if allow_network and subject_query and not cutout_abs.exists():
         try:
-            meta = search_wikimedia_editorial_photo(subject_query)
+            meta = search_wikimedia_editorial_photo(subject_query, prefer_portrait=True, boost_keywords=p.get("wikimedia_boost_keywords") or ["barcelona", "barca", "2024", "2025", "2026"])
         except Exception as exc:
             print(f"[render_pipeline] Wikimedia search warning: {exc}")
             meta = None

@@ -8,12 +8,21 @@
   "payload": {
     "header_title": "POST-MATCH PRESSER • DEC 2026",
     "speaker_name": "HANSI FLICK • BARCELONA",
-    "wikimedia_subject_query": "Hansi Flick",
+    "wikimedia_subject_query": "Hansi Flick Barcelona",
     "bg_image": "assets/bg_presser.jpg",
     "hero_cutout": "assets/portrait_cutout.png",
     "quote_clause_1": "We never fear any striker or any rumor around this club.",
     "quote_clause_2": "At Camp Nou, we win with courage.",
     "quote_source": "FC Barcelona Press Conference • Dec 2026",
-    "reaction_cta": "FAIR OR DELUSIONAL?"
+    "reaction_cta": "FAIR OR DELUSIONAL?",
+    "wikimedia_boost_keywords": [
+      "barcelona",
+      "barca",
+      "flick",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_bg_query": "Camp Nou FC Barcelona night stadium"
   }
 }

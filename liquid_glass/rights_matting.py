@@ -69,6 +69,8 @@ def search_wikimedia_editorial_photo(
     query: str,
     min_width: int = 1000,
     min_height: int = 650,
+    prefer_portrait: bool = False,
+    boost_keywords: Optional[List[str]] = None,
 ) -> Optional[EditorialPhotoMeta]:
     """Fetch highest-ranked rights-safe Wikimedia Commons photo (preferring CC0/PD/CC BY)."""
     api = "https://commons.wikimedia.org/w/api.php"
@@ -97,7 +99,8 @@ def search_wikimedia_editorial_photo(
             continue
         ii = infos[0]
         w, h = int(ii.get("width", 0)), int(ii.get("height", 0))
-        if w < min_width or h < min_height:
+        eff_min_w = 680 if (prefer_portrait and h >= 850 and h >= w) else min_width
+        if w < eff_min_w or h < min_height:
             continue
         ext = ii.get("extmetadata", {})
         lic_short = _strip_html(ext.get("LicenseShortName", {}).get("value", ""))
@@ -124,11 +127,34 @@ def search_wikimedia_editorial_photo(
         elif any(tok in lic_low for tok in FALLBACK_LICENSES):
             fallback.append(meta)
 
-    if preferred:
-        return preferred[0]
-    if fallback:
-        return fallback[0]
-    return None
+    pool = preferred if preferred else fallback
+    if not pool:
+        return None
+
+    bad_group_tokens = ("champions", "world cup", "world_cup", "trophy", "squad", "team", "group", "2014", "2010", "2012", "2015", "2016", "2017", "2018")
+    good_recent_tokens = ("2026", "2025", "2024", "2023", "portrait", "closeup", "press", "conference")
+    extra_kw = [k.lower() for k in (boost_keywords or [])]
+
+    def _score(m: EditorialPhotoMeta) -> float:
+        title_l = m.title.lower()
+        score = min(m.width * m.height, 4_000_000) / 1_000_000.0
+        aspect = m.width / max(1.0, float(m.height))
+        if prefer_portrait:
+            if 0.55 <= aspect <= 1.15:
+                score += 12.0
+            elif aspect > 1.45:
+                score -= 6.0
+            if any(tok in title_l for tok in bad_group_tokens):
+                score -= 18.0
+        if any(tok in title_l for tok in good_recent_tokens):
+            score += 5.0
+        for kw in extra_kw:
+            if kw in title_l:
+                score += 7.0
+        return score
+
+    pool.sort(key=_score, reverse=True)
+    return pool[0]
 
 
 def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:

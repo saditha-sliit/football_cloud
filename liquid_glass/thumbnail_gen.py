@@ -174,13 +174,13 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
         try:
             co = Image.open(cutout_path).convert("RGBA")
             if co.width > 16 and co.height > 16:
-                target_h = 980
+                target_h = 900
                 scale = target_h / float(co.height)
                 new_w = min(1040, int(co.width * scale))
                 new_h = int(co.height * (new_w / float(co.width)))
                 co = co.resize((new_w, new_h), Image.Resampling.LANCZOS)
                 cx = (w - new_w) // 2
-                cy = max(280, 1300 - new_h)
+                cy = max(385, 1340 - new_h)
                 canvas.alpha_composite(co, (cx, cy))
         except Exception:
             pass
@@ -189,8 +189,8 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     draw = ImageDraw.Draw(overlay)
 
     # Top pill inside x=120..888, y=360..436
-    draw.rounded_rectangle([120, 180, 888, 256], radius=38, fill=(12, 18, 32, 175), outline=(255, 255, 255, 70), width=2)
-    draw.rounded_rectangle([136, 192, 340, 244], radius=26, fill=(220, 38, 38, 255))
+    draw.rounded_rectangle([120, 300, 888, 372], radius=38, fill=(12, 18, 32, 175), outline=(255, 255, 255, 70), width=2)
+    draw.rounded_rectangle([136, 312, 340, 360], radius=26, fill=(220, 38, 38, 255))
 
     # Hero smoked glass card strictly inside x=120..888, y=900..1240
     draw.rounded_rectangle([120, 900, 888, 1240], radius=32, fill=(12, 18, 32, 185), outline=(255, 255, 255, 85), width=2)
@@ -213,8 +213,8 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
         or (manifest.payload.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK" if manifest.format_id == "F1" else "CAMP NOU")
     )
 
-    draw.text((238, 218), status_pill, fill=(255, 255, 255, 255), font=f_sm, anchor="mm")
-    draw.text((820, 218), "LOTUS XI", fill=(241, 245, 249, 185), font=f_sm, anchor="mm")
+    draw.text((238, 336), status_pill, fill=(255, 255, 255, 255), font=f_sm, anchor="mm")
+    draw.text((820, 336), "LOTUS XI", fill=(241, 245, 249, 185), font=f_sm, anchor="mm")
     draw.text((504, 964), badge[:18], fill=(15, 23, 42, 255), font=f_md, anchor="mm")
 
     # Word-wrap headline strictly inside 680px inner width of the x=120..888 hero glass card
