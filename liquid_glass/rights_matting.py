@@ -38,6 +38,8 @@ WIKIMEDIA_USER_AGENT = (
     "(https://github.com/saditha-sliit/football_cloud; lotusxi.editorial@gmail.com) python-requests"
 )
 
+BROWSER_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 PREFERRED_LICENSES = ("cc0", "public domain", "pd", "cc by ", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0")
 FALLBACK_LICENSES = ("cc by-sa", "cc-by-sa")
 
@@ -70,6 +72,7 @@ HARD_REJECT_TOKENS = (
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
     "autograph", "jersey", "kit ", "shirt ", "t-shirt",
+    "concert", "rammstein", "coldplay", "festival", "singer", "band", "stage", "music",
 )
 
 
@@ -205,7 +208,7 @@ def fetch_thesportsdb_player_assets(
     results: List[EditorialPhotoMeta] = []
 
     try:
-        resp = requests.get(url, params={"p": q}, headers={"User-Agent": WIKIMEDIA_USER_AGENT}, timeout=15)
+        resp = requests.get(url, params={"p": q}, headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"}, timeout=15)
         resp.raise_for_status()
         players = resp.json().get("player") or []
     except Exception as exc:
@@ -278,7 +281,7 @@ def fetch_thesportsdb_team_backgrounds(
     results: List[EditorialPhotoMeta] = []
 
     try:
-        resp = requests.get(url, params={"t": q}, headers={"User-Agent": WIKIMEDIA_USER_AGENT}, timeout=15)
+        resp = requests.get(url, params={"t": q}, headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"}, timeout=15)
         resp.raise_for_status()
         teams = resp.json().get("teams") or []
     except Exception as exc:
@@ -391,8 +394,6 @@ def search_pixabay_backgrounds(
                 "key": api_key,
                 "q": query,
                 "image_type": "photo",
-                "orientation": "vertical",
-                "category": "sports",
                 "safesearch": "true",
                 "order": "popular",
                 "per_page": min(20, count * 2),

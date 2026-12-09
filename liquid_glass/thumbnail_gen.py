@@ -379,6 +379,8 @@ def generate_multiplatform_covers(
     crop_4x5.save(out_carousel, format="JPEG", quality=92, optimize=True)
 
     return {
+        "thumb_cover_png": str(out_png),
+        "thumb_cover_jpg": str(out_jpg),
         "thumb_png": str(out_png),
         "thumb_jpg": str(out_jpg),
         "carousel_4x5_jpg": str(out_carousel),
