@@ -102,6 +102,17 @@
       "Anfield stadium",
       "San Siro stadium",
       "Emirates Stadium"
+    ],
+    "club_hint": "Liverpool",
+    "bg_club_hints": [
+      "Liverpool",
+      "Barcelona",
+      "Arsenal"
+    ],
+    "subject_queries": [
+      "Mohamed Salah",
+      "Lamine Yamal",
+      "Bukayo Saka"
     ]
   }
 }

@@ -68,6 +68,14 @@
       "night",
       "match",
       "stadium"
+    ],
+    "club_hint": "Manchester City",
+    "bg_club_hints": [
+      "Barcelona",
+      "Manchester City"
+    ],
+    "subject_queries": [
+      "Erling Haaland"
     ]
   }
 }

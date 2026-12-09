@@ -41,6 +41,15 @@
       "Allianz Arena",
       "Camp Nou",
       "Bayern Munich match"
+    ],
+    "club_hint": "Barcelona",
+    "bg_club_hints": [
+      "Barcelona",
+      "Bayern Munich"
+    ],
+    "subject_queries": [
+      "Raphinha",
+      "Robert Lewandowski"
     ]
   }
 }

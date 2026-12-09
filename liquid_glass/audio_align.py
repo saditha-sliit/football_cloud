@@ -215,14 +215,48 @@ def align_words_post_trim(
 
 
 def _map_clean_display_words(raw_timings: List[WordTiming], display_script: str) -> List[WordTiming]:
-    """Preserve exact clean display spelling (e.g., Camp Nou, Haaland) while keeping aligned timestamps."""
+    """Preserve exact clean display spelling (e.g., decoy, 9.4, Camp Nou) even when Whisper splits tokens."""
+    from difflib import SequenceMatcher
+
     display_words = [w for w in display_script.strip().split() if w]
+    if not display_words or not raw_timings:
+        return raw_timings
     if len(display_words) == len(raw_timings):
         return [
             WordTiming(word=dw, start_ms=rt.start_ms, end_ms=rt.end_ms)
             for dw, rt in zip(display_words, raw_timings)
         ]
-    return raw_timings
+
+    def _norm(tok: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", tok.lower())
+
+    d_norm = [_norm(w) for w in display_words]
+    r_norm = [_norm(rt.word) for rt in raw_timings]
+    sm = SequenceMatcher(None, d_norm, r_norm, autojunk=False)
+    mapped: List[WordTiming] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        d_slice = display_words[i1:i2]
+        if not d_slice:
+            continue
+        if tag == "equal" and (i2 - i1) == (j2 - j1):
+            for dw, rt in zip(d_slice, raw_timings[j1:j2]):
+                mapped.append(WordTiming(word=dw, start_ms=rt.start_ms, end_ms=rt.end_ms))
+        else:
+            if j2 > j1:
+                span_start = raw_timings[j1].start_ms
+                span_end = raw_timings[j2 - 1].end_ms
+            else:
+                prev_end = mapped[-1].end_ms if mapped else 0
+                next_start = raw_timings[j1].start_ms if j1 < len(raw_timings) else prev_end + 180 * len(d_slice)
+                span_start = prev_end
+                span_end = max(span_start + 80 * len(d_slice), next_start)
+            total_span = max(80 * len(d_slice), span_end - span_start)
+            step = total_span / float(len(d_slice))
+            for k, dw in enumerate(d_slice):
+                s_ms = int(round(span_start + k * step))
+                e_ms = max(s_ms + 40, int(round(span_start + (k + 1) * step)))
+                mapped.append(WordTiming(word=dw, start_ms=s_ms, end_ms=e_ms))
+    return mapped or raw_timings
 
 
 def probe_duration_ms(audio_path: str | Path) -> int:

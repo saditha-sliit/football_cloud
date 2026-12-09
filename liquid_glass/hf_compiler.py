@@ -92,6 +92,20 @@ def _shared_css() -> str:
       overflow: visible;
       pointer-events: none;
     }
+    .z3-hero-slot {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center bottom;
+      filter: drop-shadow(0 20px 40px rgba(0,0,0,0.65));
+    }
+    .z3-dual-side {
+      position: relative;
+      width: 48%;
+      height: 100%;
+    }
     .z3-cutout-img {
       width: 100%;
       height: 100%;
@@ -232,6 +246,69 @@ def _bg_layers_html() -> str:
     )
 
 
+def _hero_layers_html() -> str:
+    """Render 3 stacked Z3 character cutout layers for dynamic multi-pose/multi-character swaps."""
+    return (
+        '      <img class="z3-hero-slot" id="z3-hero-0" src="assets/hero_1.png" alt="" style="opacity:1;" />\n'
+        '      <img class="z3-hero-slot" id="z3-hero-1" src="assets/hero_2.png" alt="" style="opacity:0;" />\n'
+        '      <img class="z3-hero-slot" id="z3-hero-2" src="assets/hero_3.png" alt="" style="opacity:0;" />'
+    )
+
+
+def _f5_dual_hero_layers_html() -> str:
+    """Render dual-rival Z3 character cutout arrays (left_1..2 and right_1..2) for Format 5 Versus."""
+    return (
+        '<div class="z3-cutout-wrap" id="z3-hero" style="left:60px;top:315px;width:960px;height:520px;display:flex;justify-content:space-between;align-items:flex-end;">'
+        '<div class="z3-dual-side">'
+        '<img class="z3-hero-slot" id="z3-left-0" src="assets/left_1.png" alt="" style="opacity:1;" />'
+        '<img class="z3-hero-slot" id="z3-left-1" src="assets/left_2.png" alt="" style="opacity:0;" />'
+        '</div>'
+        '<div class="z3-dual-side">'
+        '<img class="z3-hero-slot" id="z3-right-0" src="assets/right_1.png" alt="" style="opacity:1;" />'
+        '<img class="z3-hero-slot" id="z3-right-1" src="assets/right_2.png" alt="" style="opacity:0;" />'
+        '</div></div>'
+    )
+
+
+def _hero_crossfade_js(duration_sec: float, is_loop: bool, is_f5: bool = False) -> str:
+    """GSAP beat-synced crossfade + subtle scale-in across the character cutout array."""
+    xf = 0.55 if duration_sec >= 12.0 else 0.40
+    if is_f5:
+        t_mid = round(duration_sec * 0.48, 3)
+        loop_js = ""
+        if is_loop:
+            t_res = round(max(0.5, duration_sec - xf), 3)
+            loop_js = (
+                f'    tl.to(["#z3-left-1", "#z3-right-1"], {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_res});\n'
+                f'    tl.to(["#z3-left-0", "#z3-right-0"], {{ opacity: 1, scale: 1.00, duration: {xf}, ease: "power1.inOut" }}, {t_res});\n'
+            )
+        return (
+            f'    // Dynamic dual-rival Z3 character swap\n'
+            f'    tl.to(["#z3-left-0", "#z3-right-0"], {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_mid});\n'
+            f'    tl.fromTo(["#z3-left-1", "#z3-right-1"], {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1.02, duration: {xf}, ease: "power2.out" }}, {t_mid});\n'
+            + loop_js
+        )
+
+    t1 = round(duration_sec * 0.33, 3)
+    t2 = round(duration_sec * 0.66, 3)
+    loop_back = ""
+    if is_loop:
+        t_reset = round(max(0.5, duration_sec - xf), 3)
+        loop_back = (
+            f'    tl.to("#z3-hero-2", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_reset});\n'
+            f'    tl.to("#z3-hero-0", {{ opacity: 1, scale: 1.00, duration: {xf}, ease: "power1.inOut" }}, {t_reset});\n'
+        )
+    return (
+        f'    // Dynamic 3-character Z3 cutout array crossfade + subtle motion\n'
+        f'    tl.fromTo("#z3-hero-0", {{ scale: 0.98 }}, {{ scale: 1.02, duration: {t1:.3f}, ease: "none" }}, 0.0);\n'
+        f'    tl.to("#z3-hero-0", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t1});\n'
+        f'    tl.fromTo("#z3-hero-1", {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1.02, duration: {xf}, ease: "power2.out" }}, {t1});\n'
+        f'    tl.to("#z3-hero-1", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t2});\n'
+        f'    tl.fromTo("#z3-hero-2", {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1.02, duration: {xf}, ease: "power2.out" }}, {t2});\n'
+        + loop_back
+    )
+
+
 def _bg_crossfade_js(duration_sec: float, is_loop: bool) -> str:
     """GSAP timeline choreography for 3-scene Ken Burns zoom + smooth beat crossfades."""
     t1 = round(duration_sec * 0.34, 3)
@@ -356,7 +433,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
-      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+{_hero_layers_html()}
     </div>
 
     <div class="z4-layer">
@@ -487,6 +564,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
 
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
     tl.fromTo("#f1-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f1-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
     tl.fromTo("#z3-hero", {{ scale: 1.04 }}, {{ scale: 1.07, duration: 2.0, ease: "none" }}, 0.0);
@@ -585,7 +663,7 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-portrait" style="left:190px;top:368px;width:700px;height:430px;">
-      <img class="z3-cutout-img" src="{portrait_url}" alt="" />
+{_hero_layers_html()}
     </div>
 
     <div class="z4-layer">
@@ -629,6 +707,7 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
     tl.fromTo("#z3-portrait", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 8.600, ease: "none" }}, 0.0);
     tl.to("#z3-portrait", {{ scale: 1.00, duration: 0.400, ease: "power2.inOut" }}, 8.600);
     tl.to("#f2-clause-1", {{ opacity: 1.0, duration: 2.800, ease: "power1.inOut" }}, 1.500);
@@ -747,7 +826,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
-      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+{_hero_layers_html()}
     </div>
 
     <div class="z4-layer">
@@ -846,6 +925,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     const WORDS = {words_json};
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
 
     tl.fromTo("#f3-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f3-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
@@ -1000,7 +1080,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:160px;top:350px;width:760px;height:760px;">
-      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+{_hero_layers_html()}
     </div>
 
     <div class="z4-layer">
@@ -1073,6 +1153,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     const WORDS = {words_json};
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
 
     tl.fromTo("#f4-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f4-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
@@ -1222,7 +1303,7 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
 {_bg_layers_html()}
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
-    {f'<div class="z3-cutout-wrap" id="z3-hero" style="left:100px;top:340px;width:880px;height:460px;display:flex;justify-content:space-between;align-items:flex-start;"><img class="z3-cutout-img" src="{left_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /><img class="z3-cutout-img" src="{right_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /></div>' if (left_cutout_url and right_cutout_url) else f'<div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;"><img class="z3-cutout-img" src="{hero_url}" alt="" /></div>'}
+    {_f5_dual_hero_layers_html() if (left_cutout_url and right_cutout_url) else f'<div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;">{_hero_layers_html()}</div>'}
 
     <div class="z4-layer">
       <div class="f5-header-pos">
@@ -1272,6 +1353,7 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=True)}
     tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 11.4, ease: "none" }}, 0.0);
     tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 11.4);
     tl.fromTo("#f5-vs-badge", {{ scale: 0.90 }}, {{ scale: 1.06, duration: 0.40, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.10);
@@ -1357,7 +1439,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
     <div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:430px;">
-      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+{_hero_layers_html()}
     </div>
 
     <div class="z4-layer">
@@ -1405,6 +1487,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
+{_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
     tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 9.4, ease: "none" }}, 0.0);
     tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 9.4);
     tl.fromTo("#f6-scoreline", {{ scale: 0.92 }}, {{ scale: 1.04, duration: 0.397, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.15);

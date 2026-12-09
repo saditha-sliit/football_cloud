@@ -38,7 +38,10 @@ from .rights_matting import (
     download_wikimedia_photo,
     fetch_wikimedia_file_by_title,
     is_grayscale_image,
+    is_valid_cutout,
     matte_subject_birefnet,
+    search_recent_background_candidates,
+    search_recent_character_candidates,
     search_wikimedia_editorial_candidates,
     search_wikimedia_editorial_photo,
 )
@@ -68,90 +71,124 @@ def _record_used_wikimedia_title(project_dir: Path, title: str) -> None:
     reg_path.write_text(json.dumps(sorted(used), indent=2), encoding="utf-8")
 
 
-def _fetch_and_matte_slot(
+def _fetch_and_matte_array(
     project_dir: Path,
-    raw_photo: Path,
-    cutout_abs: Path,
+    slot_paths: list[Path],
     manifest: TimelineManifest,
+    queries: list[str],
+    club_hint: str = "",
     direct_url: str = "",
     wiki_file: str = "",
-    query: str = "",
     boost_keywords: Optional[list] = None,
     kit_context: str = "club",
     photo_style: str = "action",
-) -> bool:
-    """Download a context-matched, non-duplicate, color editorial photo and matte it."""
-    downloaded = False
-    attribution_line = ""
+) -> list[Path]:
+    """Fetch & matte up to N distinct recent character cutouts with alpha-density QA gate."""
+    assets_dir = project_dir / "assets"
     used_titles = _load_used_wikimedia_titles(project_dir)
+    ready: list[Path] = []
+    seen_titles: set[str] = set()
 
-    if direct_url:
-        downloaded = download_direct_image_url(direct_url, raw_photo)
-        attribution_line = str(manifest.payload.get("subject_attribution", "")).strip()
-
-    if not downloaded and wiki_file:
-        try:
-            exact_meta = fetch_wikimedia_file_by_title(wiki_file)
-            if exact_meta and download_wikimedia_photo(exact_meta, raw_photo):
-                downloaded = True
-                attribution_line = exact_meta.attribution_line
-                _record_used_wikimedia_title(project_dir, exact_meta.title)
-                print(f"[render_pipeline] Locked exact Wikimedia photo: {exact_meta.title}", flush=True)
-        except Exception as exc:
-            print(f"[render_pipeline] Exact Wikimedia file warning ({wiki_file}): {exc}", flush=True)
-
-    if not downloaded and query:
-        # Try exact query first, then automatically shorten to first 2 words (player name) if Wikimedia returns 0
-        words = query.split()
-        query_cascade = [query]
-        if len(words) > 2:
-            query_cascade.append(" ".join(words[:2]))
-        cands = []
-        for q_try in query_cascade:
+    # Handle explicit direct_url or wiki_file for slot 0 if specified
+    start_slot = 0
+    if slot_paths and not slot_paths[0].exists() and (direct_url or wiki_file):
+        raw0 = assets_dir / f"raw_{slot_paths[0].stem}.img"
+        ok0 = False
+        attr0 = ""
+        if direct_url:
+            ok0 = download_direct_image_url(direct_url, raw0)
+            attr0 = str(manifest.payload.get("subject_attribution", "")).strip()
+        if not ok0 and wiki_file:
             try:
-                cands = search_wikimedia_editorial_candidates(
-                    query=q_try,
-                    prefer_portrait=True,
-                    boost_keywords=boost_keywords,
-                    kit_context=kit_context,
-                    photo_style=photo_style,
-                    exclude_titles=used_titles,
-                )
-                if not cands and used_titles:
-                    cands = search_wikimedia_editorial_candidates(
-                        query=q_try,
-                        prefer_portrait=True,
-                        boost_keywords=boost_keywords,
-                        kit_context=kit_context,
-                        photo_style=photo_style,
-                    )
-                if cands:
-                    break
+                exact_meta = fetch_wikimedia_file_by_title(wiki_file)
+                if exact_meta and download_wikimedia_photo(exact_meta, raw0):
+                    ok0 = True
+                    attr0 = exact_meta.attribution_line
+                    _record_used_wikimedia_title(project_dir, exact_meta.title)
+                    seen_titles.add(exact_meta.title.lower())
             except Exception as exc:
-                print(f"[render_pipeline] Wikimedia search warning ({q_try}): {exc}", flush=True)
+                print(f"[render_pipeline] Exact Wikimedia file warning ({wiki_file}): {exc}", flush=True)
+        if ok0 and raw0.exists():
+            matte_subject_birefnet(raw0, slot_paths[0])
+            if is_valid_cutout(slot_paths[0]):
+                ready.append(slot_paths[0])
+                start_slot = 1
+                if attr0 and attr0 not in manifest.description:
+                    manifest.description = manifest.description.rstrip() + f"\n\n{attr0}"
+            else:
+                slot_paths[0].unlink(missing_ok=True)
+        raw0.unlink(missing_ok=True)
 
-        for meta in cands[:6]:
-            if download_wikimedia_photo(meta, raw_photo):
-                if photo_style == "action" and is_grayscale_image(raw_photo):
-                    print(f"[render_pipeline] Rejected grayscale/B&W candidate: {meta.title}", flush=True)
-                    raw_photo.unlink(missing_ok=True)
-                    continue
-                downloaded = True
-                attribution_line = meta.attribution_line
-                _record_used_wikimedia_title(project_dir, meta.title)
-                print(f"[render_pipeline] Selected editorial photo ({kit_context}/{photo_style}): {meta.title}", flush=True)
-                break
+    # Build unified multi-source candidate pool across all requested character queries
+    pool = []
+    seen_urls: set[str] = set()
+    clean_queries = [q.strip() for q in queries if q and q.strip()]
+    for q in clean_queries:
+        cands = search_recent_character_candidates(
+            query=q,
+            club_hint=club_hint,
+            kit_context=kit_context,
+            photo_style=photo_style,
+            boost_keywords=boost_keywords,
+            exclude_titles=used_titles | seen_titles,
+        )
+        if not cands and used_titles:
+            cands = search_recent_character_candidates(
+                query=q,
+                club_hint=club_hint,
+                kit_context=kit_context,
+                photo_style=photo_style,
+                boost_keywords=boost_keywords,
+                exclude_titles=seen_titles,
+            )
+        for c in cands:
+            if c.url not in seen_urls:
+                seen_urls.add(c.url)
+                pool.append(c)
 
-    if downloaded and raw_photo.exists():
-        matte_subject_birefnet(raw_photo, cutout_abs)
-        if attribution_line and attribution_line not in manifest.description:
-            manifest.description = manifest.description.rstrip() + f"\n\n{attribution_line}"
-        return True
-    return False
+    cand_idx = 0
+    for slot_path in slot_paths[start_slot:]:
+        if slot_path.exists() and is_valid_cutout(slot_path):
+            ready.append(slot_path)
+            continue
+        while cand_idx < len(pool):
+            meta = pool[cand_idx]
+            cand_idx += 1
+            raw_tmp = assets_dir / f"raw_{slot_path.stem}_{cand_idx}.img"
+            if not download_wikimedia_photo(meta, raw_tmp):
+                continue
+            if photo_style == "action" and not meta.already_transparent and is_grayscale_image(raw_tmp):
+                print(f"[render_pipeline] Rejected grayscale candidate: {meta.title}", flush=True)
+                raw_tmp.unlink(missing_ok=True)
+                continue
+            try:
+                matte_subject_birefnet(raw_tmp, slot_path)
+            except Exception as exc:
+                print(f"[render_pipeline] Matting error ({meta.title}): {exc}", flush=True)
+                raw_tmp.unlink(missing_ok=True)
+                slot_path.unlink(missing_ok=True)
+                continue
+            raw_tmp.unlink(missing_ok=True)
+            if not is_valid_cutout(slot_path):
+                print(f"[render_pipeline] Rejected ghostly/invalid cutout: {meta.title}", flush=True)
+                slot_path.unlink(missing_ok=True)
+                continue
+            _record_used_wikimedia_title(project_dir, meta.title)
+            seen_titles.add(meta.title.lower())
+            ready.append(slot_path)
+            print(
+                f"[render_pipeline] Selected character {slot_path.name} [{meta.source}, yr={meta.photo_year}]: {meta.title}",
+                flush=True,
+            )
+            if meta.attribution_line and meta.attribution_line not in manifest.description:
+                manifest.description = manifest.description.rstrip() + f"\n{meta.attribution_line}"
+            break
+
+    return ready
 
 
 def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
-    """Fetch CC0/PD/CC BY editorial photos matching club/international & action context and matte."""
+    """Fetch recent multi-source character cutout arrays (hero_1..3) and topic backgrounds (bg_1..3)."""
     assets_dir = project_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
@@ -160,23 +197,38 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     default_style = "presser" if manifest.format_id == "F2" else "action"
     photo_style = str(p.get("photo_style") or default_style).strip().lower()
     boost_kw = p.get("wikimedia_boost_keywords") or ["barcelona", "2024", "2025", "2026"]
+    club_hint = str(p.get("club_hint") or "").strip()
 
-    # Primary hero cutout
+    # 1. Multi-Character Main Cutout Array (hero_1.png .. hero_3.png + hero_cutout.png)
     cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_abs = project_dir / cutout_rel
-    if allow_network and not cutout_abs.exists():
-        _fetch_and_matte_slot(
+    hero_slots = [assets_dir / "hero_1.png", assets_dir / "hero_2.png", assets_dir / "hero_3.png"]
+
+    subj_queries: list[str] = []
+    if isinstance(p.get("subject_queries"), list):
+        subj_queries.extend([str(q).strip() for q in p["subject_queries"] if str(q).strip()])
+    if p.get("wikimedia_subject_query"):
+        q0 = str(p["wikimedia_subject_query"]).strip()
+        if q0 and q0 not in subj_queries:
+            subj_queries.insert(0, q0)
+
+    fetched_heroes: list[Path] = []
+    if allow_network and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
+        fetched_heroes = _fetch_and_matte_array(
             project_dir=project_dir,
-            raw_photo=assets_dir / "raw_subject_photo.jpg",
-            cutout_abs=cutout_abs,
+            slot_paths=hero_slots,
             manifest=manifest,
+            queries=subj_queries,
+            club_hint=club_hint,
             direct_url=str(p.get("subject_image_url", "")).strip(),
             wiki_file=str(p.get("subject_wikimedia_file", "")).strip(),
-            query=str(p.get("wikimedia_subject_query", "")).strip(),
             boost_keywords=boost_kw,
             kit_context=kit_context,
             photo_style=photo_style,
         )
+
+    if fetched_heroes and not cutout_abs.exists():
+        shutil.copy2(fetched_heroes[0], cutout_abs)
 
     if not cutout_abs.exists():
         from PIL import Image as _Image
@@ -184,35 +236,49 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         cutout_abs.parent.mkdir(parents=True, exist_ok=True)
         _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(cutout_abs, format="PNG")
 
-    # Format 5 dual player cutouts (left + right club action shots)
+    for idx, sp in enumerate(hero_slots):
+        if not sp.exists():
+            src = fetched_heroes[idx % len(fetched_heroes)] if fetched_heroes else cutout_abs
+            shutil.copy2(src, sp)
+
+    # 2. Format 5 dual player cutout arrays (left_1..2 + right_1..2)
     if manifest.format_id == "F5":
-        for side, q_key, file_key, kw_key, default_rel in (
-            ("left", "wikimedia_left_query", "left_wikimedia_file", "left_boost_keywords", "assets/left_cutout.png"),
-            ("right", "wikimedia_right_query", "right_wikimedia_file", "right_boost_keywords", "assets/right_cutout.png"),
+        for side, q_key, file_key, kw_key, club_key, default_rel in (
+            ("left", "wikimedia_left_query", "left_wikimedia_file", "left_boost_keywords", "left_club_hint", "assets/left_cutout.png"),
+            ("right", "wikimedia_right_query", "right_wikimedia_file", "right_boost_keywords", "right_club_hint", "assets/right_cutout.png"),
         ):
             s_rel = str(p.get(f"{side}_cutout") or default_rel)
             s_abs = project_dir / s_rel
+            s_slots = [assets_dir / f"{side}_1.png", assets_dir / f"{side}_2.png"]
             s_query = str(p.get(q_key, "")).strip()
             s_file = str(p.get(file_key, "")).strip()
-            if allow_network and not s_abs.exists() and (s_query or s_file):
-                _fetch_and_matte_slot(
+            s_club = str(p.get(club_key) or club_hint).strip()
+            fetched_side: list[Path] = []
+            if allow_network and (s_query or s_file):
+                fetched_side = _fetch_and_matte_array(
                     project_dir=project_dir,
-                    raw_photo=assets_dir / f"raw_{side}_photo.jpg",
-                    cutout_abs=s_abs,
+                    slot_paths=s_slots,
                     manifest=manifest,
+                    queries=[s_query] if s_query else [],
+                    club_hint=s_club,
                     wiki_file=s_file,
-                    query=s_query,
                     boost_keywords=p.get(kw_key) or boost_kw,
                     kit_context=kit_context,
                     photo_style=photo_style,
                 )
+            if fetched_side and not s_abs.exists():
+                shutil.copy2(fetched_side[0], s_abs)
             if not s_abs.exists():
                 from PIL import Image as _Image
 
                 s_abs.parent.mkdir(parents=True, exist_ok=True)
                 _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(s_abs, format="PNG")
+            for idx, sp in enumerate(s_slots):
+                if not sp.exists():
+                    src = fetched_side[idx % len(fetched_side)] if fetched_side else s_abs
+                    shutil.copy2(src, sp)
 
-    # Multi-Background Z1 Fetcher: 3 distinct topic-matched color stadium/match backgrounds (bg_1..bg_3)
+    # 3. Multi-Background Z1 Fetcher: 3 distinct topic-matched night stadium/match backgrounds (bg_1..bg_3)
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
     bg_queries: list[str] = []
@@ -220,52 +286,32 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         bg_queries.extend([str(q).strip() for q in p["wikimedia_bg_queries"] if str(q).strip()])
     if p.get("wikimedia_bg_query"):
         bg_queries.append(str(p["wikimedia_bg_query"]).strip())
-    # Reliable short 2-3 word stadium fallbacks so Z1 NEVER drops to an empty gradient
-    bg_queries.extend(["Camp Nou", "Santiago Bernabeu", "Anfield stadium", "Allianz Arena", "football stadium night"])
+    bg_queries.extend(["Camp Nou night", "Anfield night", "Allianz Arena night", "football stadium night"])
     bg_boost = p.get("bg_boost_keywords") or []
+
+    bg_clubs: list[str] = []
+    if isinstance(p.get("bg_club_hints"), list):
+        bg_clubs.extend([str(c).strip() for c in p["bg_club_hints"] if str(c).strip()])
+    elif club_hint:
+        bg_clubs.append(club_hint)
 
     bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]
     fetched_bgs: list[Path] = []
 
     if allow_network:
         used_titles = _load_used_wikimedia_titles(project_dir)
-        pool_cands = []
-        seen_t: set[str] = set()
-        for bq in bg_queries:
-            if len(pool_cands) >= 12:
-                break
-            words = bq.split()
-            q_tries = [bq] + ([" ".join(words[:2])] if len(words) > 2 else [])
-            for qt in q_tries:
-                try:
-                    hits = search_wikimedia_editorial_candidates(
-                        qt,
-                        min_width=900,
-                        min_height=600,
-                        boost_keywords=bg_boost,
-                        kit_context="any",
-                        photo_style="stadium",
-                        exclude_titles=used_titles | seen_t,
-                    )
-                    if not hits and used_titles:
-                        hits = search_wikimedia_editorial_candidates(
-                            qt,
-                            min_width=900,
-                            min_height=600,
-                            boost_keywords=bg_boost,
-                            kit_context="any",
-                            photo_style="stadium",
-                            exclude_titles=seen_t,
-                        )
-                    for h in hits[:4]:
-                        tl = h.title.strip().lower()
-                        if tl not in seen_t:
-                            seen_t.add(tl)
-                            pool_cands.append(h)
-                    if hits:
-                        break
-                except Exception as exc:
-                    print(f"[render_pipeline] Stadium BG search warning ({qt}): {exc}", flush=True)
+        pool_cands = search_recent_background_candidates(
+            bg_queries=bg_queries,
+            club_hints=bg_clubs,
+            boost_keywords=bg_boost,
+            exclude_titles=used_titles,
+        )
+        if not pool_cands and used_titles:
+            pool_cands = search_recent_background_candidates(
+                bg_queries=bg_queries,
+                club_hints=bg_clubs,
+                boost_keywords=bg_boost,
+            )
 
         cand_idx = 0
         for slot_path in bg_slots:
@@ -287,7 +333,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                         _im.save(slot_path, format="JPEG", quality=90)
                         _record_used_wikimedia_title(project_dir, bg_meta.title)
                         fetched_bgs.append(slot_path)
-                        print(f"[render_pipeline] Selected BG {slot_path.name}: {bg_meta.title}", flush=True)
+                        print(f"[render_pipeline] Selected BG {slot_path.name} [{bg_meta.source}]: {bg_meta.title}", flush=True)
                         if bg_meta.attribution_line not in manifest.description:
                             manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
                         break
@@ -295,7 +341,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                         print(f"[render_pipeline] BG crop warning ({bg_meta.title}): {exc}", flush=True)
                         slot_path.unlink(missing_ok=True)
 
-    # Guarantee bg_1..bg_3 and bg_abs all exist (reuse any downloaded BG before gradient fallback)
+    # Guarantee bg_1..bg_3 and bg_abs all exist
     if fetched_bgs and not bg_abs.exists():
         shutil.copy2(fetched_bgs[0], bg_abs)
 
@@ -316,7 +362,6 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         if not slot_path.exists():
             src = fetched_bgs[idx % len(fetched_bgs)] if fetched_bgs else bg_abs
             shutil.copy2(src, slot_path)
-
 
 def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, fps: int) -> Dict[str, Any]:
     """Run verified hyperframes@0.9.70 check --json, snapshot QA frames, and MP4 render."""

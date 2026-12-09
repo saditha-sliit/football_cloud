@@ -72,6 +72,13 @@
       "Santiago Bernabeu",
       "Camp Nou",
       "Real Madrid match"
+    ],
+    "club_hint": "Barcelona",
+    "left_club_hint": "Barcelona",
+    "right_club_hint": "Real Madrid",
+    "bg_club_hints": [
+      "Barcelona",
+      "Real Madrid"
     ]
   }
 }

@@ -61,6 +61,14 @@
       "Estadi Olimpic Barcelona",
       "Camp Nou",
       "FC Barcelona match"
+    ],
+    "club_hint": "Barcelona",
+    "bg_club_hints": [
+      "Barcelona"
+    ],
+    "subject_queries": [
+      "Lamine Yamal",
+      "Pedri"
     ]
   }
 }

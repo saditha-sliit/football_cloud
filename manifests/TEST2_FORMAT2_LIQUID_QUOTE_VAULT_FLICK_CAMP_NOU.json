@@ -37,6 +37,13 @@
       "night",
       "pitch",
       "stadium"
+    ],
+    "club_hint": "Barcelona",
+    "bg_club_hints": [
+      "Barcelona"
+    ],
+    "subject_queries": [
+      "Hansi Flick"
     ]
   }
 }
