@@ -1,0 +1,269 @@
+"""Module 2: Hard Pre-Render Geometry, Angle, WCAG, AABB & Line-Fit Validator (geometry_gate.py).
+
+Runs strict assertions BEFORE launching headless Chromium so broken frames never
+waste private-repo GitHub Actions minutes.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Dict, List, Sequence, Tuple
+
+from .timeline_spec import ElementBox, TimelineManifest
+
+# 1080x1920 Two-Tier Cross-App Safe Zones
+TIER1_X_MIN, TIER1_X_MAX = 120, 888
+TIER1_Y_MIN, TIER1_Y_MAX = 288, 1248
+TIER1_MAX_WIDTH = 768
+
+HEADER_X_MIN, HEADER_X_MAX = 64, 1016
+HEADER_Y_MIN, HEADER_Y_MAX = 292, 372
+
+# Vestibular motion safety ceiling (<= 6.0 px apparent edge shift)
+MAX_VESTIBULAR_SHIFT_PX = 6.0
+
+# Glyph-width approximation factors from audited typography spec
+GLYPH_FACTORS: Dict[str, float] = {
+    "Barlow Condensed": 0.48,
+    "Oswald": 0.48,
+    "Inter": 0.54,
+}
+
+# Intentional overlap whitelist (e.g., Format 5 Center Spine + VS Medallion)
+INTENTIONAL_OVERLAP_PAIRS = {
+    frozenset({"f5_center_spine", "f5_vs_medallion"}),
+}
+
+# Verified worst-case WCAG 2.2 AA/AAA foreground tokens over #FFFFFF behind 45% scrim + 55% smoked glass
+# Blended worst-case background luminance (45% rgba(6,10,18) + 55% rgba(12,18,32) over #FFFFFF)
+WORST_CASE_BG_RGB = (66, 70, 79)  # mathematically composited worst-case white backdrop
+
+
+def _srgb_channel(c: float) -> float:
+    c = c / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(rgb: Tuple[int, int, int]) -> float:
+    r, g, b = rgb
+    return 0.2126 * _srgb_channel(r) + 0.7152 * _srgb_channel(g) + 0.0722 * _srgb_channel(b)
+
+
+def hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def wcag_contrast_ratio(fg_hex: str, bg_rgb: Tuple[int, int, int] = WORST_CASE_BG_RGB) -> float:
+    l1 = relative_luminance(hex_to_rgb(fg_hex))
+    l2 = relative_luminance(bg_rgb)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def projected_3d_width(width: float, height: float, angle_deg: float, perspective_px: float) -> float:
+    """Compute near-edge projected width under CSS perspective(d) rotateX(theta)."""
+    rad = math.radians(angle_deg)
+    denom = perspective_px - (height / 2.0) * math.sin(rad)
+    if denom <= 0:
+        raise ValueError("Invalid 3D perspective geometry: denominator <= 0")
+    return width * (perspective_px / denom)
+
+
+def specular_tilt_edge_shift_px(height: float, tilt_deg: float, perspective_px: float = 1000.0) -> float:
+    """Compute apparent vertical edge shift for subtle card specular micro-tilt."""
+    rad = math.radians(tilt_deg)
+    half_h = height / 2.0
+    y_proj = (half_h * math.cos(rad)) * (perspective_px / (perspective_px - half_h * math.sin(rad)))
+    return abs(y_proj - half_h)
+
+
+def estimate_wrapped_lines(text: str, font_family: str, font_size: int, inner_width: int) -> Tuple[int, int]:
+    """Estimate wrapped line count and max chars/line using audited glyph factors."""
+    factor = GLYPH_FACTORS.get(font_family, 0.54)
+    char_px = max(1.0, font_size * factor)
+    max_chars_fit = max(1, int(inner_width // char_px))
+
+    words = text.strip().split()
+    if not words:
+        return 0, max_chars_fit
+
+    lines = 1
+    current_len = 0
+    for w in words:
+        wlen = len(w)
+        if current_len == 0:
+            current_len = wlen
+        elif current_len + 1 + wlen <= max_chars_fit:
+            current_len += 1 + wlen
+        else:
+            lines += 1
+            current_len = wlen
+    return lines, max_chars_fit
+
+
+def boxes_overlap_time(a: ElementBox, b: ElementBox) -> bool:
+    return a.start_ms < b.end_ms and b.start_ms < a.end_ms
+
+
+def boxes_overlap_aabb(a: ElementBox, b: ElementBox) -> bool:
+    return not (a.x + a.w <= b.x or b.x + b.w <= a.x or a.y + a.h <= b.y or b.y + b.h <= a.y)
+
+
+def validate_public_metadata(manifest: TimelineManifest) -> List[str]:
+    """Enforce Lotus XI title (<55 chars, max 1 emoji, no #shorts) and clean description."""
+    errors: List[str] = []
+    title = manifest.title.strip()
+    if len(title) >= 55:
+        errors.append(f"TITLE_TOO_LONG: '{title}' is {len(title)} chars (must be < 55).")
+    if "#shorts" in title.lower():
+        errors.append("TITLE_HAS_SHORTS_TAG: Remove '#shorts' from title.")
+
+    emoji_matches = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", title)
+    if len(emoji_matches) > 1:
+        errors.append(f"TITLE_TOO_MANY_EMOJIS: Found {len(emoji_matches)} emojis (max 1).")
+
+    if "[SLUG:" in manifest.description or "DEBUG:" in manifest.description:
+        errors.append("DESCRIPTION_HAS_INTERNAL_DEBUG: Strip [SLUG:...] / debug strings from description.")
+
+    # Zero/Null metric blocker on payload tiles/stats
+    for tile in manifest.payload.get("dossier_tiles", []):
+        metric = str(tile.get("metric", "")).strip()
+        if not metric or metric.lower() in {"0", "null", "nan", "none", "tbd", "n/a"}:
+            errors.append(f"ZERO_OR_NULL_METRIC: Invalid tile metric '{metric}'.")
+
+    return errors
+
+
+def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
+    """Run all hard pre-render gates. Raises ValueError if any violation occurs."""
+    errors: List[str] = []
+    errors.extend(validate_public_metadata(manifest))
+
+    # 1. Verify WCAG 2.2 AA/AAA palette over worst-case #FFFFFF behind 45% scrim + 55% glass
+    for token_name, hex_val in [
+        ("pure_white", "#FFFFFF"),
+        ("off_white", "#F1F5F9"),
+        ("ice_cyan", "#67E8F9"),
+        ("electric_yellow", "#FACC15"),
+        ("emerald", "#34D399"),
+    ]:
+        ratio = wcag_contrast_ratio(hex_val)
+        if ratio < 4.5:
+            errors.append(f"WCAG_FAIL: {token_name} ({hex_val}) ratio={ratio:.2f}:1 < 4.5:1")
+
+    # 2. Verify Format 3 3D perspective rule globally as a constant sanity check
+    f3_proj = projected_3d_width(655.0, 520.0, 28.0, 900.0)
+    if f3_proj > TIER1_MAX_WIDTH:
+        errors.append(f"F3_PITCH_BLEED: projected width {f3_proj:.2f}px > {TIER1_MAX_WIDTH}px")
+
+    # 3. Element-level geometry, concentricity, tilt, and text-fit checks
+    z4_elements: List[ElementBox] = []
+    for el in manifest.elements:
+        if el.z_layer == "Z4":
+            z4_elements.append(el)
+            if el.zone == "tier1":
+                if not (
+                    el.x >= TIER1_X_MIN
+                    and el.x + el.w <= TIER1_X_MAX
+                    and el.y >= TIER1_Y_MIN
+                    and el.y + el.h <= TIER1_Y_MAX
+                ):
+                    errors.append(
+                        f"TIER1_VIOLATION ({el.element_id}): ({el.x},{el.y},{el.w}x{el.h}) "
+                        f"outside x={TIER1_X_MIN}..{TIER1_X_MAX}, y={TIER1_Y_MIN}..{TIER1_Y_MAX}"
+                    )
+            elif el.zone == "header":
+                if not (
+                    el.x >= HEADER_X_MIN
+                    and el.x + el.w <= HEADER_X_MAX
+                    and el.y >= HEADER_Y_MIN
+                    and el.y + el.h <= HEADER_Y_MAX
+                ):
+                    errors.append(
+                        f"HEADER_ZONE_VIOLATION ({el.element_id}): ({el.x},{el.y},{el.w}x{el.h}) "
+                        f"outside x={HEADER_X_MIN}..{HEADER_X_MAX}, y={HEADER_Y_MIN}..{HEADER_Y_MAX}"
+                    )
+
+        # Concentricity check: r_in == r_out - pad
+        if el.r_out > 0 and el.pad > 0:
+            expected_r_in = el.r_out - el.pad
+            if el.r_in != expected_r_in:
+                errors.append(
+                    f"CONCENTRICITY_FAIL ({el.element_id}): r_in={el.r_in} != r_out({el.r_out}) - pad({el.pad})"
+                )
+
+        # Vestibular specular micro-tilt check (<= 6.0 px)
+        if el.tilt_deg > 0:
+            shift = specular_tilt_edge_shift_px(el.h, el.tilt_deg, el.perspective_px)
+            if shift > MAX_VESTIBULAR_SHIFT_PX:
+                errors.append(
+                    f"VESTIBULAR_TILT_FAIL ({el.element_id}): edge shift {shift:.2f}px > {MAX_VESTIBULAR_SHIFT_PX}px"
+                )
+
+        # 3D perspective slab width check
+        if el.pitch_3d_deg > 0:
+            proj_w = projected_3d_width(el.w, el.h, el.pitch_3d_deg, el.pitch_perspective_px)
+            if proj_w > TIER1_MAX_WIDTH:
+                errors.append(
+                    f"PITCH_3D_BLEED ({el.element_id}): projected width {proj_w:.2f}px > {TIER1_MAX_WIDTH}px"
+                )
+
+        # Glyph-width line-fit checks
+        for tc in el.text_checks:
+            text = str(tc["text"]).strip()
+            lines, max_chars_fit = estimate_wrapped_lines(
+                text=text,
+                font_family=str(tc["font_family"]),
+                font_size=int(tc["font_size"]),
+                inner_width=int(tc["inner_width"]),
+            )
+            max_lines = int(tc["max_lines"])
+            cap_chars = int(tc["max_chars_per_line"])
+            if lines > max_lines:
+                errors.append(
+                    f"TEXT_OVERFLOW ({el.element_id}/{tc['slot']}): '{text}' wraps to {lines} lines "
+                    f"(max {max_lines}, fit~{max_chars_fit} chars/line)"
+                )
+            if max_lines == 1 and len(text) > cap_chars:
+                errors.append(
+                    f"CHAR_CAP_EXCEEDED ({el.element_id}/{tc['slot']}): '{text}' is {len(text)} chars > {cap_chars}"
+                )
+
+    # 4. Pairwise AABB overlap check across all simultaneously active Z4 elements
+    for i in range(len(z4_elements)):
+        for j in range(i + 1, len(z4_elements)):
+            a, b = z4_elements[i], z4_elements[j]
+            if frozenset({a.element_id, b.element_id}) in INTENTIONAL_OVERLAP_PAIRS:
+                continue
+            if boxes_overlap_time(a, b) and boxes_overlap_aabb(a, b):
+                errors.append(
+                    f"AABB_OVERLAP: '{a.element_id}' ({a.x},{a.y},{a.w}x{a.h}) collides with "
+                    f"'{b.element_id}' ({b.x},{b.y},{b.w}x{b.h}) during overlapping time window"
+                )
+
+    if errors:
+        raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))
+
+    return {
+        "status": "PASSED",
+        "format_id": manifest.format_id,
+        "z4_elements_checked": len(z4_elements),
+        "f3_pitch_projected_width_px": round(f3_proj, 2),
+        "wcag_white_ratio": round(wcag_contrast_ratio("#FFFFFF"), 2),
+    }
+
+
+def _self_test() -> None:
+    """Verify core mathematical assertions when run as `python3 -m liquid_glass.geometry_gate`."""
+    f3_w = projected_3d_width(655.0, 520.0, 28.0, 900.0)
+    assert f3_w <= 768.0, f"F3 projected width {f3_w} exceeds 768"
+    for h, deg in [(480, 1.5), (310, 2.0), (360, 1.8)]:
+        shift = specular_tilt_edge_shift_px(h, deg, 1000.0)
+        assert shift <= 6.0, f"Shift {shift} exceeds 6px"
+    print(f"[geometry_gate] OK — F3 3D slab={f3_w:.2f}px <= 768px, WCAG white={wcag_contrast_ratio('#FFFFFF'):.2f}:1")
+
+
+if __name__ == "__main__":
+    _self_test()

@@ -1,0 +1,19 @@
+{
+  "slug": "2026-12-09_V33_TEST2_F2_FLICK_CAMP_NOU",
+  "format_id": "F2",
+  "title": "Hansi Flick's Cold Camp Nou Warning 🥶",
+  "description": "Hansi Flick addressed Barcelona's attacking expectations at the Camp Nou ahead of a massive winter stretch. Fair statement or too bold?\n\n#HansiFlick #Barcelona #CampNou #FootballShorts",
+  "fps": 30,
+  "private_only": true,
+  "payload": {
+    "header_title": "POST-MATCH PRESSER • DEC 2026",
+    "speaker_name": "HANSI FLICK • BARCELONA",
+    "wikimedia_subject_query": "Hansi Flick",
+    "bg_image": "assets/bg_presser.jpg",
+    "hero_cutout": "assets/portrait_cutout.png",
+    "quote_clause_1": "We never fear any striker or any rumor around this club.",
+    "quote_clause_2": "At Camp Nou, we win with courage.",
+    "quote_source": "FC Barcelona Press Conference • Dec 2026",
+    "reaction_cta": "FAIR OR DELUSIONAL?"
+  }
+}

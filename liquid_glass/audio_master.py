@@ -1,0 +1,408 @@
+"""Module 6: Procedural BPM-Locked Audio Synthesizer & Broadcast Mastering Engine (audio_master.py).
+
+1. Procedurally synthesizes warm, modern, filtered 48kHz stereo WAV BGM stems
+   locked to exact 120.00 BPM and 106.67 BPM bars plus tactile glass UI Foley SFX
+   (soft ADSR envelopes, filtered sub-bass, subtle harmonic chimes — zero harsh raw beeps).
+2. Masters final audio via FFmpeg:
+   - Format-lock every input (48kHz fltp stereo)
+   - Millisecond SFX placement via adelay=<ms>:all=1
+   - Sidechain ducking (threshold=0.03:ratio=8:attack=20:release=500:makeup=1)
+   - amix=inputs=N:normalize=0:duration=first
+   - 40ms acrossfade=d=0.04:c1=exp:c2=exp for seamless loop formats (F2, F5, F6)
+   - True two-pass loudnorm=I=-14:TP=-1.5:LRA=11
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+from typing import Dict, List, Optional
+import wave
+
+import numpy as np
+
+from .timeline_spec import TimelineManifest
+
+SAMPLE_RATE = 48000
+
+
+def _write_stereo_wav(path: Path, left: np.ndarray, right: np.ndarray) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    peak = max(float(np.max(np.abs(left))), float(np.max(np.abs(right))), 1e-6)
+    if peak > 0.92:
+        scale = 0.92 / peak
+        left = left * scale
+        right = right * scale
+    interleaved = np.empty((left.size * 2,), dtype=np.int16)
+    interleaved[0::2] = np.clip(left * 32767.0, -32768, 32767).astype(np.int16)
+    interleaved[1::2] = np.clip(right * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(interleaved.tobytes())
+    return path
+
+
+def _lowpass_onepole(sig: np.ndarray, cutoff_hz: float) -> np.ndarray:
+    """Gentle 1-pole lowpass filter for warm modern sub-bass and smooth transients."""
+    rc = 1.0 / (2.0 * math.pi * max(20.0, cutoff_hz))
+    dt = 1.0 / SAMPLE_RATE
+    alpha = dt / (rc + dt)
+    out = np.empty_like(sig)
+    y = 0.0
+    for i in range(sig.size):
+        y += alpha * (float(sig[i]) - y)
+        out[i] = y
+    return out
+
+
+def _adsr(n: int, attack_s: float, decay_s: float, sustain: float, release_s: float) -> np.ndarray:
+    a = min(n, max(1, int(attack_s * SAMPLE_RATE)))
+    d = min(max(0, n - a), max(1, int(decay_s * SAMPLE_RATE)))
+    r = min(max(0, n - a - d), max(1, int(release_s * SAMPLE_RATE)))
+    s = max(0, n - a - d - r)
+    env = np.concatenate(
+        [
+            np.linspace(0.0, 1.0, a, endpoint=False),
+            np.linspace(1.0, sustain, d, endpoint=False),
+            np.full(s, sustain, dtype=np.float64),
+            np.linspace(sustain, 0.0, r, endpoint=True),
+        ]
+    )
+    return env[:n]
+
+
+def _synth_bgm_bed(bpm: float, bars: int, mood: str, out_path: Path) -> Path:
+    """Synthesize warm, modern BPM-locked 4/4 stereo bed with filtered sub-bass & soft pad."""
+    beat_s = 60.0 / bpm
+    total_beats = bars * 4
+    # Add 0.06s extra tail so loop formats can crossfade cleanly over 40ms
+    total_s = total_beats * beat_s + 0.06
+    n = int(round(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+
+    # Warm minor chord progression (Am -> F -> C -> G or Dm -> Bb -> F -> C)
+    roots = [55.0, 43.65, 65.41, 49.0] if mood != "moody" else [73.42, 58.27, 65.41, 55.0]
+    pad_l = np.zeros(n, dtype=np.float64)
+    pad_r = np.zeros(n, dtype=np.float64)
+    sub = np.zeros(n, dtype=np.float64)
+    perc = np.zeros(n, dtype=np.float64)
+
+    bar_s = 4.0 * beat_s
+    for bar_idx in range(bars):
+        f0 = roots[bar_idx % len(roots)]
+        i0 = int(bar_idx * bar_s * SAMPLE_RATE)
+        i1 = min(n, int((bar_idx + 1) * bar_s * SAMPLE_RATE))
+        tb = t[i0:i1] - (bar_idx * bar_s)
+        env_bar = _adsr(i1 - i0, 0.08, 0.25, 0.72, 0.15)
+        # Warm detuned fifths + soft minor triad
+        chord_l = (
+            0.35 * np.sin(2 * math.pi * f0 * 2.0 * tb)
+            + 0.22 * np.sin(2 * math.pi * f0 * 2.378 * tb)
+            + 0.18 * np.sin(2 * math.pi * f0 * 3.0 * tb)
+        )
+        chord_r = (
+            0.35 * np.sin(2 * math.pi * (f0 * 2.003) * tb)
+            + 0.22 * np.sin(2 * math.pi * (f0 * 2.381) * tb)
+            + 0.18 * np.sin(2 * math.pi * (f0 * 2.996) * tb)
+        )
+        pad_l[i0:i1] += chord_l * env_bar * 0.26
+        pad_r[i0:i1] += chord_r * env_bar * 0.26
+        sub[i0:i1] += np.sin(2 * math.pi * f0 * tb) * env_bar * 0.36
+
+    # Soft rhythmic sub-kick pulse on beats (subtle on moody, driving on pulse/stadium)
+    rng = np.random.default_rng(42)
+    kick_gain = 0.24 if mood == "moody" else (0.38 if mood == "tense" else 0.46)
+    for b_idx in range(total_beats):
+        if mood == "moody" and (b_idx % 2 != 0):
+            continue
+        k0 = int(b_idx * beat_s * SAMPLE_RATE)
+        klen = min(n - k0, int(0.18 * SAMPLE_RATE))
+        if klen <= 0:
+            continue
+        tk = np.arange(klen, dtype=np.float64) / SAMPLE_RATE
+        freq_sweep = 95.0 * np.exp(-tk * 26.0) + 42.0
+        phase = 2.0 * math.pi * np.cumsum(freq_sweep) / SAMPLE_RATE
+        kick = np.sin(phase) * np.exp(-tk * 16.0)
+        perc[k0 : k0 + klen] += kick * kick_gain
+
+        # Soft filtered brushed hat on off-beats for tense/pulse/stadium
+        if mood in {"tense", "pulse", "stadium"}:
+            h0 = int((b_idx + 0.5) * beat_s * SAMPLE_RATE)
+            hlen = min(n - h0, int(0.055 * SAMPLE_RATE))
+            if hlen > 0:
+                th = np.arange(hlen, dtype=np.float64) / SAMPLE_RATE
+                noise = rng.normal(0.0, 1.0, hlen) * np.exp(-th * 55.0)
+                perc[h0 : h0 + hlen] += noise * 0.04
+
+    pad_l = _lowpass_onepole(pad_l, 950.0)
+    pad_r = _lowpass_onepole(pad_r, 950.0)
+    sub = _lowpass_onepole(sub, 160.0)
+
+    left = pad_l + sub + perc
+    right = pad_r + sub + perc
+    return _write_stereo_wav(out_path, left, right)
+
+
+def _synth_tactile_sfx(audio_dir: Path) -> Dict[str, str]:
+    """Synthesize warm, crystalline tactile glass UI Foley SFX WAVs."""
+    rng = np.random.default_rng(7)
+    out: Dict[str, str] = {}
+
+    def save_mono(name: str, sig: np.ndarray, stereo_offset_samples: int = 8) -> None:
+        left = sig
+        right = np.roll(sig, stereo_offset_samples)
+        out[name] = str(_write_stereo_wav(audio_dir / name, left, right))
+
+    # 1. glass_chime.wav (crystalline harmonic ping, 0.35s)
+    t = np.arange(int(0.35 * SAMPLE_RATE)) / SAMPLE_RATE
+    chime = (
+        0.55 * np.sin(2 * math.pi * 1318.5 * t) * np.exp(-t * 11.0)
+        + 0.30 * np.sin(2 * math.pi * 1975.5 * t) * np.exp(-t * 16.0)
+        + 0.15 * np.sin(2 * math.pi * 2637.0 * t) * np.exp(-t * 22.0)
+    ) * _adsr(t.size, 0.004, 0.08, 0.25, 0.22)
+    save_mono("glass_chime.wav", chime)
+
+    # 2. glass_click.wav (short tactile crystal click, 0.07s)
+    t = np.arange(int(0.07 * SAMPLE_RATE)) / SAMPLE_RATE
+    click = (
+        0.65 * np.sin(2 * math.pi * 1850.0 * t) * np.exp(-t * 85.0)
+        + 0.35 * np.sin(2 * math.pi * 3100.0 * t) * np.exp(-t * 110.0)
+    ) * _adsr(t.size, 0.001, 0.015, 0.05, 0.03)
+    save_mono("glass_click.wav", click)
+
+    # 3. double_click.wav (two crisp taps 65ms apart, 0.16s)
+    dbl = np.zeros(int(0.16 * SAMPLE_RATE))
+    dbl[: click.size] += click
+    off = int(0.065 * SAMPLE_RATE)
+    dbl[off : off + click.size] += click * 0.9
+    save_mono("double_click.wav", dbl)
+
+    # 4. odometer_tick.wav (soft mechanical micro-tick, 0.035s)
+    t = np.arange(int(0.035 * SAMPLE_RATE)) / SAMPLE_RATE
+    odo = np.sin(2 * math.pi * 2400.0 * t) * np.exp(-t * 140.0) * 0.45
+    save_mono("odometer_tick.wav", odo)
+
+    # 5. detent_lock.wav (deep satisfying certainty lock click, 0.18s)
+    t = np.arange(int(0.18 * SAMPLE_RATE)) / SAMPLE_RATE
+    detent = (
+        0.60 * np.sin(2 * math.pi * 180.0 * np.exp(-t * 18.0) * t) * np.exp(-t * 22.0)
+        + 0.40 * np.sin(2 * math.pi * 1568.0 * t) * np.exp(-t * 28.0)
+    )
+    save_mono("detent_lock.wav", detent)
+
+    # 6. air_whoosh.wav (filtered pressurized glass slide, 0.28s)
+    t = np.arange(int(0.28 * SAMPLE_RATE)) / SAMPLE_RATE
+    whoosh_noise = _lowpass_onepole(rng.normal(0.0, 1.0, t.size), 1200.0)
+    whoosh = whoosh_noise * np.sin(math.pi * (t / 0.28)) ** 1.6 * 0.55
+    save_mono("air_whoosh.wav", whoosh)
+
+    # 7. sub_riser.wav (0.35s smooth sub-bass swell)
+    t = np.arange(int(0.35 * SAMPLE_RATE)) / SAMPLE_RATE
+    freq = 48.0 + 75.0 * (t / 0.35) ** 2
+    riser = np.sin(2 * math.pi * np.cumsum(freq) / SAMPLE_RATE) * (t / 0.35) ** 1.4 * 0.65
+    save_mono("sub_riser.wav", riser)
+
+    # 8. sub_drop.wav (0.45s cinematic punchline bass drop)
+    t = np.arange(int(0.45 * SAMPLE_RATE)) / SAMPLE_RATE
+    freq = 120.0 * np.exp(-t * 9.0) + 38.0
+    drop = np.sin(2 * math.pi * np.cumsum(freq) / SAMPLE_RATE) * np.exp(-t * 4.5) * 0.85
+    save_mono("sub_drop.wav", drop)
+
+    # 9. telemetry_ping.wav (0.25s AR radar ping)
+    t = np.arange(int(0.25 * SAMPLE_RATE)) / SAMPLE_RATE
+    ping = (
+        0.65 * np.sin(2 * math.pi * 1046.5 * t) * np.exp(-t * 14.0)
+        + 0.35 * np.sin(2 * math.pi * 2093.0 * t) * np.exp(-t * 20.0)
+    )
+    save_mono("telemetry_ping.wav", ping)
+
+    # 10. shutter_click.wav (press conference camera shutter, 0.10s)
+    t = np.arange(int(0.10 * SAMPLE_RATE)) / SAMPLE_RATE
+    shutter = _lowpass_onepole(rng.normal(0.0, 1.0, t.size), 2800.0) * np.exp(-t * 65.0) * 0.70
+    save_mono("shutter_click.wav", shutter)
+
+    return out
+
+
+def generate_all_audio_assets(audio_dir: str | Path) -> Dict[str, str]:
+    """Generate all locked BPM BGM stems and tactile glass UI Foley WAVs."""
+    ad = Path(audio_dir)
+    ad.mkdir(parents=True, exist_ok=True)
+    generated = _synth_tactile_sfx(ad)
+    generated["bgm_120bpm_tense.wav"] = str(_synth_bgm_bed(120.00, 18, "tense", ad / "bgm_120bpm_tense.wav"))
+    generated["bgm_106bpm_moody.wav"] = str(_synth_bgm_bed(106.67, 5, "moody", ad / "bgm_106bpm_moody.wav"))
+    generated["bgm_120bpm_pulse.wav"] = str(_synth_bgm_bed(120.00, 16, "pulse", ad / "bgm_120bpm_pulse.wav"))
+    generated["bgm_120bpm_stadium.wav"] = str(_synth_bgm_bed(120.00, 6, "stadium", ad / "bgm_120bpm_stadium.wav"))
+    return generated
+
+
+def two_pass_loudnorm(
+    in_wav: str | Path,
+    out_aac: str | Path,
+    target_i: float = -14.0,
+    tp: float = -1.5,
+    lra: float = 11.0,
+) -> Dict[str, str]:
+    """Execute true two-pass FFmpeg loudnorm targeting -14 LUFS / -1.5 dBTP / 11 LRA."""
+    p1 = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(in_wav),
+            "-af",
+            f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", p1.stderr, re.DOTALL)
+    if not m:
+        raise RuntimeError("Could not parse loudnorm Pass 1 JSON stats from FFmpeg stderr.")
+    stats = json.loads(m.group(0))
+    af_p2 = (
+        f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:linear=true:"
+        f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+        f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+        f"offset={stats['target_offset']}"
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(in_wav),
+            "-af",
+            af_p2,
+            "-ar",
+            "48000",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(out_aac),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return stats
+
+
+def master_manifest_audio(
+    manifest: TimelineManifest,
+    audio_assets_dir: str | Path,
+    work_dir: str | Path,
+    voiceover_wav: Optional[str | Path] = None,
+) -> Path:
+    """Mix BGM + optional sidechain-ducked VO + millisecond-stamped SFX + 40ms loop + 2-pass -14 LUFS."""
+    ad = Path(audio_assets_dir)
+    wd = Path(work_dir)
+    wd.mkdir(parents=True, exist_ok=True)
+    dur_s = manifest.duration_sec
+
+    bgm_path = ad / manifest.bgm_file
+    if not bgm_path.exists():
+        generate_all_audio_assets(ad)
+
+    # Prepare loop-wrapped BGM if is_loop=True (40ms acrossfade)
+    bgm_prepped = wd / "bgm_prepped.wav"
+    if manifest.is_loop:
+        # Take [0..dur_s] and crossfade 40ms post-end tail [dur_s..dur_s+0.04] over opening
+        fc_loop = (
+            f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_s + 0.04:.4f},asetpts=PTS-STARTPTS,asplit=2[m1][m2];"
+            f"[m1]atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[main];"
+            f"[m2]atrim={dur_s:.4f}:{dur_s + 0.04:.4f},asetpts=PTS-STARTPTS[tail];"
+            f"[tail][main]acrossfade=d=0.04:c1=exp:c2=exp,atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[out]"
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(bgm_path), "-filter_complex", fc_loop, "-map", "[out]", str(bgm_prepped)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(bgm_path),
+                "-af",
+                f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS",
+                str(bgm_prepped),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    cmd: List[str] = ["ffmpeg", "-y", "-i", str(bgm_prepped)]
+    filter_parts: List[str] = []
+    mix_labels: List[str] = []
+
+    bgm_chain = f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume={manifest.bgm_gain_db}dB"
+    if manifest.bgm_mute_window_ms and len(manifest.bgm_mute_window_ms) == 2:
+        ms0, ms1 = manifest.bgm_mute_window_ms
+        bgm_chain += f",volume=enable='between(t,{ms0/1000.0:.4f},{ms1/1000.0:.4f})':volume=0"
+    bgm_chain += "[bgm_base]"
+    filter_parts.append(bgm_chain)
+
+    input_idx = 1
+    if voiceover_wav and Path(voiceover_wav).exists():
+        cmd.extend(["-i", str(voiceover_wav)])
+        filter_parts.append(
+            f"[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"adelay=50:all=1,apad=whole_dur={dur_s:.4f},atrim=0:{dur_s:.4f},asplit=2[vo_mix][vo_sc]"
+        )
+        filter_parts.append(
+            "[bgm_base][vo_sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=500:makeup=1[bgm_ducked]"
+        )
+        mix_labels.extend(["[bgm_ducked]", "[vo_mix]"])
+        input_idx += 1
+    else:
+        mix_labels.append("[bgm_base]")
+
+    # Add millisecond-stamped SFX cues
+    for idx, cue in enumerate(manifest.sfx_cues):
+        sfx_path = ad / cue.sfx_file
+        if not sfx_path.exists():
+            continue
+        cmd.extend(["-i", str(sfx_path)])
+        lbl = f"[sfx{idx}]"
+        filter_parts.append(
+            f"[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"{cue.ffmpeg_adelay()}{lbl}"
+        )
+        mix_labels.append(lbl)
+        input_idx += 1
+
+    # Always disable amix normalization (normalize=0) so adding SFX never halves mix loudness
+    n_inputs = len(mix_labels)
+    filter_parts.append(
+        f"{''.join(mix_labels)}amix=inputs={n_inputs}:normalize=0:duration=first,"
+        f"atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[mixed]"
+    )
+
+    premaster_wav = wd / "audio_premaster.wav"
+    cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", "[mixed]", str(premaster_wav)])
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+    final_aac = wd / "audio_master_14lufs.m4a"
+    two_pass_loudnorm(premaster_wav, final_aac)
+    return final_aac
+
+
+if __name__ == "__main__":
+    out = generate_all_audio_assets(Path(__file__).resolve().parent.parent / "assets" / "audio")
+    print(f"[audio_master] Synthesized {len(out)} warm BPM-locked WAV audio assets.")

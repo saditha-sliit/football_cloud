@@ -1,0 +1,49 @@
+{
+  "slug": "2026-12-09_V33_TEST1_F1_HAALAND_BARCA",
+  "format_id": "F1",
+  "title": "Haaland to Barca: €120M Camp Nou Shock? 🚨",
+  "description": "Barcelona are reportedly exploring a blockbuster move for Erling Haaland as Hansi Flick plans his long-term Camp Nou attack. Would €120M be an overpay or the steal of 2027?\n\n#Barcelona #Haaland #TransferNews #FootballShorts",
+  "fps": 30,
+  "private_only": true,
+  "payload": {
+    "status_pill": "REPORTED",
+    "header_title": "HAALAND TO BARCA DOSSIER",
+    "hook_headline": "HAALAND TO BARCA — €120M SHOCK?",
+    "target_club_code": "BAR",
+    "certainty_stage": 1,
+    "wikimedia_subject_query": "Erling Haaland",
+    "bg_image": "assets/bg_stadium.jpg",
+    "hero_cutout": "assets/hero_cutout.png",
+    "caption_sample": "BARCA PUSHING FOR HAALAND",
+    "voice": "en-GB-RyanNeural",
+    "voice_rate": "+10%",
+    "voiceover_script": "Barcelona want Erling Haaland at the Camp Nou, and the numbers behind this rumor are wild. Reports in Spain say Barca are mapping out a 120 million euro package through 2031, right as Hansi Flick looks for his next number nine. Right now it sits at Reported on our certainty ladder, not agreed yet. Tactically, Haaland averages 0.94 expected goals per ninety compared to 0.71 for Barcelona's current lead striker. So tell me straight: overpay or steal of 2027?",
+    "dossier_tiles": [
+      {
+        "label": "EST. FEE",
+        "metric": "€120M",
+        "sub": "Summer Target"
+      },
+      {
+        "label": "CONTRACT",
+        "metric": "2031",
+        "sub": "5-Year Term"
+      },
+      {
+        "label": "CLUB FIT",
+        "metric": "BAR",
+        "sub": "Camp Nou #9"
+      }
+    ],
+    "quote_text": "Barcelona view Haaland as the marquee Camp Nou centerpiece if financial fair play headroom opens.",
+    "quote_source": "Per Spanish Transfer Reports • Dec 2026",
+    "tactical_role": "TARGET #9 • CAMP NOU HALF-SPACE",
+    "tactical_metric_a_label": "HAALAND xG / 90",
+    "tactical_metric_a_val": "0.94",
+    "tactical_metric_b_label": "CURRENT #9 xG / 90",
+    "tactical_metric_b_val": "0.71",
+    "verdict_question": "OVERPAY OR STEAL OF 2027?",
+    "verdict_left": "OVERPAY",
+    "verdict_right": "BARGAIN"
+  }
+}

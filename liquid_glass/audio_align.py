@@ -1,0 +1,264 @@
+"""Module 5: Trim-First Speech Synthesis & Post-Trim stable-ts Alignment (audio_align.py).
+
+Enforces strict execution order:
+1. Apply audited football pronunciation dictionary on TTS-only text (preserving clean spelling for captions)
+2. Synthesize via edge-tts>=7.3.1 (Sec-MS-GEC v2 tokens) with automatic Google Cloud TTS fallback
+   when GOOGLE_CLOUD_TTS_KEY is configured in environment / GitHub Secrets
+3. Run FFmpeg silenceremove FIRST (stripping pauses > 150 ms)
+4. Run stable-ts (faster-whisper 'base', vad=True, suppress_silence=True, suppress_word_ts=True)
+   on the POST-TRIMMED audio so kinetic captions stay 100% locked to spoken syllables.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from typing import Dict, List, Optional, Tuple
+
+from .timeline_spec import WordTiming
+
+# Audited football pronunciation overrides (TTS-only; display captions keep real spelling)
+DEFAULT_PHONETIC_OVERRIDES: Dict[str, str] = {
+    "Camp Nou": "Camp Noo",
+    "Lamine Yamal": "Lah-meen Yah-mahl",
+    "Yamal": "Yah-mahl",
+    "Raphinha": "Rah-feen-yah",
+    "Erling Haaland": "Air-ling Hah-land",
+    "Haaland": "Hah-land",
+    "Florian Wirtz": "Floor-ee-ahn Veerts",
+    "Wirtz": "Veerts",
+    "Andoni Iraola": "Ahn-doh-nee Ee-rah-oh-lah",
+    "Iraola": "Ee-rah-oh-lah",
+    "Hansi Flick": "Hahn-see Flick",
+    "Barça": "Bar-sah",
+    "Barca": "Bar-sah",
+    "Kylian Mbappé": "Kee-lee-ahn Em-bah-pay",
+    "Mbappe": "Em-bah-pay",
+    "Mbappé": "Em-bah-pay",
+    "Pedri": "Peh-dree",
+    "Gavi": "Gah-vee",
+    "Zubimendi": "Zoo-bee-men-dee",
+    "Gyökeres": "Yoh-keh-resh",
+    "Gyokeres": "Yoh-keh-resh",
+    "Szoboszlai": "Soh-boh-sly",
+    "Ødegaard": "Oh-deh-gard",
+    "Odegaard": "Oh-deh-gard",
+    "Guardiola": "Gwar-dee-oh-lah",
+    "Arteta": "Ar-teh-tah",
+    "Mourinho": "Moo-reen-yoh",
+    "Xabi Alonso": "Shah-bee Ah-lon-soh",
+    "Tchouaméni": "Choo-ah-meh-nee",
+    "Tchouameni": "Choo-ah-meh-nee",
+    "Valverde": "Val-vair-day",
+    "Vinícius": "Vee-nee-see-oos",
+    "Vinicius": "Vee-nee-see-oos",
+    "Rodrygo": "Roh-dree-goh",
+    "Bellingham": "Bell-ing-ham",
+    "Kvaratskhelia": "Kva-rats-keh-lee-ah",
+    "Dembélé": "Dem-beh-lay",
+    "Dembele": "Dem-beh-lay",
+    "Donnarumma": "Don-nah-room-mah",
+    "Musiala": "Moo-see-ah-lah",
+    "Olise": "Oh-lee-say",
+    "Upamecano": "Oo-pah-meh-kah-noh",
+    "Caicedo": "Kai-seh-doh",
+    "Estêvão": "Es-teh-vow",
+    "Estevao": "Es-teh-vow",
+    "Simeone": "See-meh-oh-nay",
+    "Griezmann": "Gree-ez-mahn",
+    "La Liga": "Lah Lee-gah",
+    "LaLiga": "Lah Lee-gah",
+    "xG": "expected goals",
+    "xA": "expected assists",
+}
+
+
+def load_phonetic_overrides(custom_json_path: Optional[str | Path] = None) -> Dict[str, str]:
+    merged = dict(DEFAULT_PHONETIC_OVERRIDES)
+    if custom_json_path and Path(custom_json_path).exists():
+        extra = json.loads(Path(custom_json_path).read_text(encoding="utf-8"))
+        if isinstance(extra, dict):
+            merged.update({str(k): str(v) for k, v in extra.items()})
+    return merged
+
+
+def apply_pronunciation_dictionary(script_text: str, overrides: Optional[Dict[str, str]] = None) -> str:
+    """Apply word-boundary phonetic replacements to TTS-only copy (longest keys first)."""
+    mapping = overrides or DEFAULT_PHONETIC_OVERRIDES
+    out = script_text
+    for term in sorted(mapping.keys(), key=len, reverse=True):
+        pattern = re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", flags=re.IGNORECASE)
+        out = pattern.sub(mapping[term], out)
+    return out
+
+
+async def _synth_edge_tts_async(text: str, out_mp3: Path, voice: str, rate: str) -> None:
+    import edge_tts  # requires edge-tts>=7.3.1 for Sec-MS-GEC v2 tokens
+
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    await communicate.save(str(out_mp3))
+
+
+def _synth_google_cloud_tts(text: str, out_mp3: Path, voice_name: str = "en-US-Chirp3-HD-Charon") -> None:
+    """Automatic fallback using Google Cloud TTS permanent free tier (1M Chirp3-HD / Neural2 chars/mo)."""
+    import requests
+
+    api_key = os.environ.get("GOOGLE_CLOUD_TTS_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GOOGLE_CLOUD_TTS_KEY not set for fallback.")
+
+    url = f"https://texttospeech.googleapis.com/v1/text:synthesize?key={api_key}"
+    payload = {
+        "input": {"text": text},
+        "voice": {"languageCode": "en-US", "name": voice_name},
+        "audioConfig": {"audioEncoding": "MP3", "speakingRate": 1.10},
+    }
+    resp = requests.post(url, json=payload, timeout=30)
+    resp.raise_for_status()
+    audio_b64 = resp.json()["audioContent"]
+    out_mp3.write_bytes(base64.b64decode(audio_b64))
+
+
+def synthesize_voiceover_raw(
+    tts_text: str,
+    out_mp3: str | Path,
+    voice: str = "en-GB-RyanNeural",
+    rate: str = "+10%",
+) -> Path:
+    """Synthesize voiceover with edge-tts>=7.3.1 and automatic Google Cloud TTS fallback."""
+    out = Path(out_mp3)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        asyncio.run(_synth_edge_tts_async(tts_text, out, voice=voice, rate=rate))
+        if out.exists() and out.stat().st_size > 1000:
+            return out
+        raise RuntimeError("edge-tts produced empty audio file.")
+    except Exception as edge_err:
+        if os.environ.get("GOOGLE_CLOUD_TTS_KEY", "").strip():
+            print(f"[audio_align] edge-tts failed ({edge_err}); falling back to Google Cloud TTS...")
+            _synth_google_cloud_tts(tts_text, out)
+            return out
+        raise RuntimeError(
+            f"edge-tts synthesis failed ({edge_err}) and GOOGLE_CLOUD_TTS_KEY fallback is not configured."
+        ) from edge_err
+
+
+def trim_silences_first(in_audio: str | Path, out_wav: str | Path) -> Path:
+    """Strip pauses > 150ms BEFORE word-level alignment and lock to 48kHz stereo WAV."""
+    out = Path(out_wav)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(in_audio),
+        "-af",
+        (
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:"
+            "stop_periods=-1:stop_duration=0.15:stop_threshold=-42dB,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        ),
+        str(out),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return out
+
+
+def align_words_post_trim(
+    trimmed_wav: str | Path,
+    display_script: str,
+    model_size: str = "base",
+) -> List[WordTiming]:
+    """Run stable-ts + faster-whisper strictly AFTER silenceremove to recover exact ms timestamps."""
+    try:
+        import stable_whisper
+
+        model = stable_whisper.load_faster_whisper(model_size, device="cpu", compute_type="int8")
+        result = model.transcribe(
+            str(trimmed_wav),
+            vad=True,
+            suppress_silence=True,
+            suppress_word_ts=True,
+            word_timestamps=True,
+        )
+        timings: List[WordTiming] = []
+        for seg in result.segments:
+            for w in seg.words:
+                token = str(w.word).strip()
+                if not token:
+                    continue
+                s_ms = max(0, int(round(float(w.start) * 1000.0)))
+                e_ms = max(s_ms + 40, int(round(float(w.end) * 1000.0)))
+                timings.append(WordTiming(word=token, start_ms=s_ms, end_ms=e_ms))
+        if timings:
+            return _map_clean_display_words(timings, display_script)
+    except Exception as exc:
+        print(f"[audio_align] stable-ts unavailable or failed ({exc}); using proportional post-trim fallback.")
+
+    # Deterministic proportional fallback using exact ffprobe duration of trimmed audio
+    dur_ms = probe_duration_ms(trimmed_wav)
+    words = [w for w in display_script.strip().split() if w]
+    if not words:
+        return []
+    total_chars = sum(max(2, len(w)) for w in words)
+    cursor = 50
+    avail_ms = max(500, dur_ms - 100)
+    fallback: List[WordTiming] = []
+    for w in words:
+        w_ms = max(80, int(round(avail_ms * (max(2, len(w)) / total_chars))))
+        fallback.append(WordTiming(word=w, start_ms=cursor, end_ms=cursor + w_ms))
+        cursor += w_ms
+    return fallback
+
+
+def _map_clean_display_words(raw_timings: List[WordTiming], display_script: str) -> List[WordTiming]:
+    """Preserve exact clean display spelling (e.g., Camp Nou, Haaland) while keeping aligned timestamps."""
+    display_words = [w for w in display_script.strip().split() if w]
+    if len(display_words) == len(raw_timings):
+        return [
+            WordTiming(word=dw, start_ms=rt.start_ms, end_ms=rt.end_ms)
+            for dw, rt in zip(display_words, raw_timings)
+        ]
+    return raw_timings
+
+
+def probe_duration_ms(audio_path: str | Path) -> int:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(round(float(res.stdout.strip()) * 1000.0))
+
+
+def build_synced_voiceover(
+    display_script: str,
+    work_dir: str | Path,
+    voice: str = "en-GB-RyanNeural",
+    rate: str = "+10%",
+    phonetic_json: Optional[str | Path] = None,
+) -> Tuple[Path, List[WordTiming]]:
+    """Complete 4-step pipeline: phonetics -> TTS -> trim silences -> post-trim stable-ts alignment."""
+    wd = Path(work_dir)
+    wd.mkdir(parents=True, exist_ok=True)
+    overrides = load_phonetic_overrides(phonetic_json)
+    tts_text = apply_pronunciation_dictionary(display_script, overrides)
+    raw_mp3 = synthesize_voiceover_raw(tts_text, wd / "vo_raw.mp3", voice=voice, rate=rate)
+    trimmed_wav = trim_silences_first(raw_mp3, wd / "vo_trimmed.wav")
+    timings = align_words_post_trim(trimmed_wav, display_script)
+    return trimmed_wav, timings

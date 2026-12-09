@@ -1,0 +1,341 @@
+"""End-to-End Deterministic Liquid Glass Render Pipeline (render_pipeline.py).
+
+Runs all 8 modules:
+1. timeline_spec.py  (single-source integer-ms clock)
+2. geometry_gate.py  (safe zones, concentricity, 3D slab, WCAG, AABB, glyph-width line-fit)
+3. lens_map_gen.py   (NumPy SDF displacement PNGs + static Z2 scrim)
+4. spring_baker.py   (RK4 1ms spring lookup baker)
+5. audio_align.py    (pronunciation dict -> edge-tts>=7.3.1 / GCloud fallback -> trim-first -> stable-ts)
+6. audio_master.py   (BPM-locked BGM + Foley + sidechain + 40ms acrossfade + 2-pass -14 LUFS)
+7. hf_compiler.py    (HyperFrames index.html + check + snapshot + contiguous JPEG 90 render)
+8. thumbnail_gen.py  (Dedicated single-composition 1080x1920 cover PNG/JPG + 4:5 Carousel + post-processing thumbnails.set)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from typing import Any, Dict, Optional
+
+from .audio_align import build_synced_voiceover
+from .audio_master import generate_all_audio_assets, master_manifest_audio
+from .geometry_gate import validate_manifest_geometry
+from .hf_compiler import compile_hyperframes_html
+from .lens_map_gen import generate_all_standard_lens_maps
+from .rights_matting import matte_subject_birefnet, search_wikimedia_editorial_photo
+from .thumbnail_gen import generate_multiplatform_covers
+from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
+
+
+def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
+    """Fetch CC0/PD/CC BY editorial photos via MediaWiki API and matte subject with MIT BiRefNet."""
+    assets_dir = project_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    p = manifest.payload
+
+    subject_query = str(p.get("wikimedia_subject_query", "")).strip()
+    cutout_rel = str(p.get("hero_cutout", "assets/hero_cutout.png"))
+    cutout_abs = project_dir / cutout_rel
+    if allow_network and subject_query and not cutout_abs.exists():
+        meta = search_wikimedia_editorial_photo(subject_query)
+        if meta:
+            import requests
+
+            raw_photo = assets_dir / "raw_subject_photo.jpg"
+            r = requests.get(meta.url, headers={"User-Agent": "LotusXI-EditorialBot/33.0"}, timeout=30)
+            r.raise_for_status()
+            raw_photo.write_bytes(r.content)
+            matte_subject_birefnet(raw_photo, cutout_abs)
+            if meta.attribution_line not in manifest.description:
+                manifest.description = manifest.description.rstrip() + f"\n\n{meta.attribution_line}"
+
+    # Ensure background image exists
+    bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
+    bg_abs = project_dir / bg_rel
+    if not bg_abs.exists():
+        import numpy as np
+        from PIL import Image
+
+        y = np.linspace(0.0, 1.0, 1920, dtype=np.float32)[:, None]
+        x = np.linspace(0.0, 1.0, 1080, dtype=np.float32)[None, :]
+        r = np.clip(10 + 18 * (1 - y) + 12 * np.exp(-((x - 0.5) ** 2) / 0.18), 0, 255).astype(np.uint8)
+        g = np.clip(16 + 26 * (1 - y) + 18 * np.exp(-((x - 0.5) ** 2) / 0.18), 0, 255).astype(np.uint8)
+        b = np.clip(32 + 48 * (1 - y) + 28 * np.exp(-((x - 0.5) ** 2) / 0.18), 0, 255).astype(np.uint8)
+        rgb = np.stack([r, g, b], axis=-1)
+        bg_abs.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(rgb, mode="RGB").save(bg_abs, quality=92)
+
+
+def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, fps: int) -> Dict[str, Any]:
+    """Run npx hyperframes check --json, snapshot QA frames, and contiguous JPEG 90 render."""
+    env = os.environ.copy()
+    env["HYPERFRAMES_NO_TELEMETRY"] = "1"
+
+    check_proc = subprocess.run(
+        ["npx", "--no-install", "hyperframes", "check", "--json", str(project_dir / "index.html")],
+        cwd=str(project_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    check_report: Dict[str, Any] = {"returncode": check_proc.returncode, "stdout": check_proc.stdout.strip()}
+    if check_proc.returncode != 0:
+        raise RuntimeError(f"HYPERFRAMES_CHECK_FAILED:\n{check_proc.stdout}\n{check_proc.stderr}")
+
+    snap_dir = project_dir / "qa_snapshots"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    for sec_at in ["0", "2.5", "4.8"]:
+        subprocess.run(
+            [
+                "npx",
+                "--no-install",
+                "hyperframes",
+                "snapshot",
+                str(project_dir / "index.html"),
+                "--at",
+                sec_at,
+                "--out",
+                str(snap_dir / f"snap_{sec_at.replace('.', '_')}.png"),
+            ],
+            cwd=str(project_dir),
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    subprocess.run(
+        [
+            "npx",
+            "--no-install",
+            "hyperframes",
+            "render",
+            str(project_dir / "index.html"),
+            "--fps",
+            str(fps),
+            "--quality",
+            "90",
+            "--format",
+            "jpeg",
+            "--out",
+            str(out_video_only),
+        ],
+        cwd=str(project_dir),
+        env=env,
+        check=True,
+    )
+    return check_report
+
+
+def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Path:
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(video_only),
+            "-i",
+            str(audio_aac),
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-shortest",
+            str(out_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out_mp4
+
+
+def _upload_youtube_private_and_set_thumbnail(
+    mp4_path: Path,
+    manifest: TimelineManifest,
+    thumb_png_path: Path,
+) -> Optional[str]:
+    """Upload private Short, poll videos.list processingStatus == 'succeeded', then call thumbnails.set."""
+    client_id = os.environ.get("YT_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("YT_CLIENT_SECRET", "").strip()
+    refresh_token = os.environ.get("YT_REFRESH_TOKEN", "").strip()
+    if not (client_id and client_secret and refresh_token):
+        print("[render_pipeline] YT_REFRESH_TOKEN not configured; skipping upload (local MP4 + covers ready).")
+        return None
+
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+
+    creds = Credentials(
+        token=None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=client_secret,
+    )
+    youtube = build("youtube", "v3", credentials=creds)
+    body = {
+        "snippet": {
+            "title": manifest.title,
+            "description": manifest.description,
+            "categoryId": "17",
+        },
+        "status": {
+            "privacyStatus": "private" if manifest.private_only else "public",
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+    media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True)
+    resp = youtube.videos().insert(part="snippet,status", body=body, media_body=media).execute()
+    vid_id = resp.get("id")
+    print(f"[render_pipeline] Uploaded PRIVATE Short: https://youtu.be/{vid_id}")
+
+    # Nov 3, 2026 YouTube Data API rule: poll processingStatus == 'succeeded' BEFORE thumbnails.set on Shorts
+    if vid_id and thumb_png_path.exists():
+        processed = False
+        for _ in range(24):  # up to 120s
+            status_resp = youtube.videos().list(part="processingDetails", id=vid_id).execute()
+            items = status_resp.get("items") or []
+            p_status = items[0].get("processingDetails", {}).get("processingStatus") if items else None
+            if p_status == "succeeded":
+                processed = True
+                break
+            if p_status in {"failed", "terminated"}:
+                break
+            time.sleep(5)
+
+        if processed:
+            thumb_media = MediaFileUpload(str(thumb_png_path), mimetype="image/png", resumable=False)
+            youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
+            print(f"[render_pipeline] thumbnails.set succeeded for {vid_id} ({thumb_png_path.name})")
+        else:
+            print(f"[render_pipeline] Warning: processingStatus did not reach succeeded; Frame 0 fallback active.")
+
+    return vid_id
+
+
+def run_pipeline(
+    manifest_path: str | Path,
+    repo_root: str | Path,
+    dry_run_compile_only: bool = False,
+    private_only: bool = True,
+) -> Dict[str, Any]:
+    root = Path(repo_root).resolve()
+    raw = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    raw["private_only"] = private_only
+    manifest = build_timeline_from_raw(raw)
+
+    # 1. Hard Pre-Render Geometry, Angle, WCAG, AABB & Line-Fit Gate
+    gate_report = validate_manifest_geometry(manifest)
+
+    # 2. Ensure SDF Lens Maps, Static Z2 Scrim, and Warm BPM-Locked Audio Assets exist
+    assets_root = root / "assets"
+    generate_all_standard_lens_maps(assets_root)
+    generate_all_audio_assets(assets_root / "audio")
+
+    # 3. Prepare isolated build workspace
+    build_dir = root / "build" / manifest.slug
+    if build_dir.exists():
+        shutil.rmtree(build_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(assets_root, build_dir / "assets", dirs_exist_ok=True)
+    if (root / "node_modules").exists():
+        os.symlink(root / "node_modules", build_dir / "node_modules")
+
+    # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> Post-Trim stable-ts
+    vo_wav: Optional[Path] = None
+    if manifest.voiced and manifest.payload.get("voiceover_script"):
+        if not dry_run_compile_only:
+            vo_wav, timings = build_synced_voiceover(
+                display_script=str(manifest.payload["voiceover_script"]),
+                work_dir=build_dir / "audio_work",
+                voice=str(manifest.payload.get("voice", "en-GB-RyanNeural")),
+                rate=str(manifest.payload.get("voice_rate", "+10%")),
+            )
+            manifest.word_timings = timings
+        else:
+            words = str(manifest.payload["voiceover_script"]).split()
+            cursor = 80
+            for w in words:
+                manifest.word_timings.append(WordTiming(word=w, start_ms=cursor, end_ms=cursor + 240))
+                cursor += 260
+
+    # 5. Editorial Photos & MIT BiRefNet Matting
+    _prepare_editorial_visuals(manifest, build_dir, allow_network=(not dry_run_compile_only))
+
+    # 6. Compile HyperFrames index.html & generate multi-platform Liquid Glass covers
+    index_html = compile_hyperframes_html(manifest, build_dir)
+    cover_meta = generate_multiplatform_covers(
+        manifest=manifest,
+        build_dir=build_dir,
+        out_dir=root / "output" / "covers",
+        use_hyperframes=(not dry_run_compile_only),
+    )
+    manifest.payload["cover_metadata"] = cover_meta
+    manifest.save_json(build_dir / "locked_timeline_manifest.json")
+
+    # 7. Master broadcast audio (-14 LUFS 2-pass + sidechain + 40ms loop crossfade)
+    audio_master = master_manifest_audio(
+        manifest=manifest,
+        audio_assets_dir=assets_root / "audio",
+        work_dir=build_dir / "audio_work",
+        voiceover_wav=vo_wav,
+    )
+
+    result: Dict[str, Any] = {
+        "slug": manifest.slug,
+        "format_id": manifest.format_id,
+        "geometry_gate": gate_report,
+        "index_html": str(index_html),
+        "audio_master": str(audio_master),
+        "covers": cover_meta,
+    }
+
+    if dry_run_compile_only:
+        return result
+
+    # 8. HyperFrames Check -> Snapshot -> Contiguous Render -> Mux -> Private Upload + thumbnails.set
+    video_only = build_dir / f"{manifest.slug}_video_only.mp4"
+    hf_check = _run_hyperframes_check_and_render(build_dir, video_only, fps=manifest.fps)
+    final_mp4 = root / "output" / f"{manifest.slug}.mp4"
+    _mux_video_and_audio(video_only, audio_master, final_mp4)
+    yt_id = _upload_youtube_private_and_set_thumbnail(
+        final_mp4, manifest, Path(str(cover_meta["thumb_cover_png"]))
+    )
+
+    result["hyperframes_check"] = hf_check
+    result["final_mp4"] = str(final_mp4)
+    result["youtube_video_id"] = yt_id
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Lotus XI V33.0 Next-Gen Liquid Glass Pipeline")
+    parser.add_argument("--manifest", required=True, help="Path to JSON manifest")
+    parser.add_argument("--repo-root", default=".", help="Repository root directory")
+    parser.add_argument("--dry-run", action="store_true", help="Compile HTML + covers + master audio without Chromium")
+    parser.add_argument("--private-only", action="store_true", default=True, help="Force YouTube privacyStatus=private")
+    args = parser.parse_args()
+
+    report = run_pipeline(
+        manifest_path=args.manifest,
+        repo_root=args.repo_root,
+        dry_run_compile_only=args.dry_run,
+        private_only=args.private_only,
+    )
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

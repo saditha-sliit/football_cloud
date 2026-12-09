@@ -1,0 +1,13 @@
+{
+  "name": "lotus-xi-liquid-glass",
+  "version": "33.0.0",
+  "private": true,
+  "description": "Lotus XI Football V33.0 Next-Gen Liquid Glass deterministic video engine",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "gsap": "3.12.7",
+    "hyperframes": "0.9.70"
+  }
+}
