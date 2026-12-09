@@ -423,7 +423,9 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.set("#f1-beat4-wrap", {{ opacity: 1 }}, 16.5);
     tl.fromTo("#f1-pitch-inner", {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 16.5);
     tl.to("#pitch-outline", {{ strokeDashoffset: 0, duration: 0.567, ease: "power2.out" }}, 16.6);
+    tl.to("#pitch-decoy", {{ opacity: 0.92, duration: 0.450, ease: "power2.out" }}, 17.000);
     tl.to("#pitch-arc", {{ strokeDashoffset: 0, duration: 0.583, ease: "power2.out" }}, 17.167);
+    tl.to("#pitch-pass", {{ opacity: 0.95, duration: 0.500, ease: "power2.out" }}, 17.450);
     tl.to("#pitch-marker", {{ opacity: 1, duration: 0.18 }}, 17.750);
     tl.fromTo("#pitch-radar", {{ opacity: 0.9, attr: {{ r: 12 }} }}, {{ opacity: 0, attr: {{ r: 44 }}, duration: 0.600 }}, 17.750);
     tl.to("#f1-bar-a", {{ width: "92%", duration: 1.0, ease: "power2.out" }}, 18.0);
