@@ -56,6 +56,13 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
             else:
                 print(f"[render_pipeline] Wikimedia download rate-limited for {meta.title}; continuing without cutout.")
 
+    # Guarantee cutout file exists (1x1 transparent PNG fallback prevents 404 if Wikimedia throttles)
+    if not cutout_abs.exists():
+        from PIL import Image as _Image
+
+        cutout_abs.parent.mkdir(parents=True, exist_ok=True)
+        _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(cutout_abs, format="PNG")
+
     # Ensure background image exists
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
@@ -275,8 +282,9 @@ def run_pipeline(
         shutil.rmtree(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(assets_root, build_dir / "assets", dirs_exist_ok=True)
-    if (root / "node_modules").exists():
-        os.symlink(root / "node_modules", build_dir / "node_modules")
+    gsap_src = root / "node_modules" / "gsap" / "dist" / "gsap.min.js"
+    if gsap_src.exists():
+        shutil.copy2(gsap_src, build_dir / "assets" / "gsap.min.js")
 
     # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> Post-Trim stable-ts
     vo_wav: Optional[Path] = None

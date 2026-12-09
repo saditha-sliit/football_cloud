@@ -220,7 +220,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
 <head>
   <meta charset="UTF-8" />
   <title>{html.escape(manifest.title)}</title>
-  <script src="node_modules/gsap/dist/gsap.min.js"></script>
+  <script src="assets/gsap.min.js"></script>
   <style>
 {_shared_css()}
     .f1-header-pos {{ position:absolute; left:64px; top:292px; width:952px; height:80px; }}
@@ -482,7 +482,7 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
 <head>
   <meta charset="UTF-8" />
   <title>{html.escape(manifest.title)}</title>
-  <script src="node_modules/gsap/dist/gsap.min.js"></script>
+  <script src="assets/gsap.min.js"></script>
   <style>
 {_shared_css()}
     .f2-header-pos {{ position:absolute; left:120px; top:292px; width:768px; height:64px; }}
