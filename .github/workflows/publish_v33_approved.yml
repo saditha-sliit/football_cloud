@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -48,70 +50,25 @@ jobs:
         run: |
           pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-oauthlib
 
-      - name: Sync Latest V33 Code & Manifests from Google Drive (V33_CODE_SYNC)
+      - name: Sync Latest V33 Code, Manifests & Workflows from Drive (V33_CODE_SYNC)
+        id: drive_sync
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
           DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          GH_WORKFLOW_PAT: ${{ secrets.GH_WORKFLOW_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          V33_INPUTS_JSON: ${{ toJson(inputs) }}
         run: |
-          pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-oauthlib
-          python3 - << 'PYEOF'
-          import io, json, os, zipfile
-          from pathlib import Path
-          from googleapiclient.discovery import build
-
-          hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
-          if not hub_id:
-              print("[Drive Sync] VIRAL_HUB_FOLDER_ID not set; using repo code.")
-              raise SystemExit(0)
-
-          drive_refresh = os.environ.get("DRIVE_OAUTH_REFRESH_TOKEN", "").strip()
-          cid = os.environ.get("YT_CLIENT_ID", "").strip()
-          csec = os.environ.get("YT_CLIENT_SECRET", "").strip()
-          if drive_refresh and cid and csec:
-              from google.oauth2.credentials import Credentials
-              creds = Credentials(token=None, refresh_token=drive_refresh, token_uri="https://oauth2.googleapis.com/token", client_id=cid, client_secret=csec, scopes=["https://www.googleapis.com/auth/drive"])
-          else:
-              from google.oauth2 import service_account
-              creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]), scopes=["https://www.googleapis.com/auth/drive"])
-
-          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-          q_dir = f"'{hub_id}' in parents and name = 'V33_CODE_SYNC' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-          dirs = drive.files().list(q=q_dir, pageSize=1, fields="files(id)").execute().get("files") or []
-          if not dirs:
-              print("[Drive Sync] V33_CODE_SYNC folder not found; using repo code.")
-              raise SystemExit(0)
-
-          sync_id = dirs[0]["id"]
-          q_zip = f"'{sync_id}' in parents and name = 'v33_code_bundle.zip' and trashed = false"
-          zips = drive.files().list(q=q_zip, orderBy="modifiedTime desc", pageSize=1, fields="files(id, name, modifiedTime)").execute().get("files") or []
-          if not zips:
-              print("[Drive Sync] No v33_code_bundle.zip in V33_CODE_SYNC; using repo code.")
-              raise SystemExit(0)
-
-          data = drive.files().get_media(fileId=zips[0]["id"]).execute()
-          with zipfile.ZipFile(io.BytesIO(data)) as zf:
-              for member in zf.namelist():
-                  if member.startswith(".github/"):
-                      continue  # Never overwrite workflow YAML mid-run
-                  if member.endswith("/"):
-                      continue
-                  dest = Path(member)
-                  dest.parent.mkdir(parents=True, exist_ok=True)
-                  dest.write_bytes(zf.read(member))
-          print(f"[Drive Sync] Synced v33_code_bundle.zip ({zips[0]['modifiedTime']}) from V33_CODE_SYNC.")
-          PYEOF
-          if [ -n "$(git status --porcelain liquid_glass/ manifests/)" ]; then
-            git config user.name "Lotus XI Bot"
-            git config user.email "bot@lotusxi.local"
-            git add liquid_glass/ manifests/
-            git commit -m "chore(v33): sync code/manifests from Drive V33_CODE_SYNC" || true
-            git push || echo "[Drive Sync] git push skipped (check permissions); running synced code locally."
-          fi
+          python3 -m liquid_glass.drive_code_sync \
+            --workflow-file "publish_v33_approved.yml" \
+            --ref "${{ github.ref_name }}" \
+            --inputs-json "$V33_INPUTS_JSON"
 
       - name: Publish Approved V33 Shorts from Google Drive Queue
+        if: steps.drive_sync.outputs.workflow_restarted != 'true'
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
@@ -133,7 +90,7 @@ jobs:
           } 2>&1 | tee /tmp/v33_stage2.log
 
       - name: Upload V33 Stage 2 Log to Google Drive (V33_LOGS)
-        if: always()
+        if: always() && steps.drive_sync.outputs.workflow_restarted != 'true'
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
