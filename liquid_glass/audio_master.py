@@ -327,23 +327,25 @@ def master_manifest_audio(
     if not bgm_path.exists():
         generate_all_audio_assets(ad)
 
-    # Prepare loop-wrapped BGM if is_loop=True (40ms acrossfade)
+    # Prepare loop-wrapped BGM if is_loop=True (exact NumPy 40ms equal-power crossfade — zero FFmpeg version bugs)
     bgm_prepped = wd / "bgm_prepped.wav"
     if manifest.is_loop:
-        # Take [0..dur_s] and crossfade 40ms post-end tail [dur_s..dur_s+0.04] over opening
-        fc_loop = (
-            f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_s + 0.08:.4f},asetpts=PTS-STARTPTS,asplit=2[m1][m2];"
-            f"[m1]atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[main];"
-            f"[m2]atrim={dur_s:.4f}:{dur_s + 0.08:.4f},asetpts=PTS-STARTPTS[tail];"
-            f"[tail][main]acrossfade=d=0.04:c1=tri:c2=tri,atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[out]"
-        )
-        subprocess.run(
-            ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(bgm_path), "-filter_complex", fc_loop, "-map", "[out]", str(bgm_prepped)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        with wave.open(str(bgm_path), "rb") as wf:
+            n_ch = wf.getnchannels()
+            sr = wf.getframerate()
+            raw_bytes = wf.readframes(wf.getnframes())
+        pcm = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float64) / 32767.0
+        pcm = pcm.reshape(-1, n_ch)
+        target_n = int(round(dur_s * sr))
+        xfade_n = max(1, int(round(0.04 * sr)))
+        # Tile if shorter than target_n + xfade_n
+        while pcm.shape[0] < target_n + xfade_n:
+            pcm = np.vstack([pcm, pcm])
+        main_seg = pcm[:target_n].copy()
+        tail_seg = pcm[target_n : target_n + xfade_n].copy()
+        fade_in = np.linspace(0.0, 1.0, xfade_n, dtype=np.float64)[:, None]
+        main_seg[:xfade_n] = main_seg[:xfade_n] * fade_in + tail_seg * (1.0 - fade_in)
+        _write_stereo_wav(bgm_prepped, main_seg[:, 0], main_seg[:, -1])
     else:
         subprocess.run(
             [

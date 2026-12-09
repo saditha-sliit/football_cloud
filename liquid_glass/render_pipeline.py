@@ -182,7 +182,7 @@ def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, f
 
 def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Path:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    proc = subprocess.run(
         [
             "ffmpeg",
             "-y",
@@ -205,10 +205,11 @@ def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Pa
             "-shortest",
             str(out_mp4),
         ],
-        check=True,
         capture_output=True,
         text=True,
     )
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg mux failed ({proc.returncode}):\n{proc.stderr}")
     return out_mp4
 
 

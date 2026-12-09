@@ -341,8 +341,12 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
             <rect id="pitch-outline" x="30" y="20" width="660" height="340" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3" stroke-dasharray="2000" stroke-dashoffset="2000"/>
             <rect x="190" y="20" width="340" height="125" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.5"/>
             <circle cx="360" cy="360" r="80" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5"/>
-            <path id="pitch-arc" d="M 160 280 Q 300 190 360 110" fill="none" stroke="#67E8F9" stroke-width="5" stroke-dasharray="320" stroke-dashoffset="320"/>
-            <circle id="pitch-radar" cx="360" cy="110" r="14" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="3" opacity="0"/>
+            <circle cx="305" cy="95" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
+            <circle cx="435" cy="112" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
+            <path id="pitch-decoy" d="M 255 295 Q 215 210 175 130" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" opacity="0"/>
+            <path id="pitch-pass" d="M 575 275 Q 480 205 368 116" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" opacity="0"/>
+            <path id="pitch-arc" d="M 160 280 Q 300 190 360 110" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320"/>
+            <circle id="pitch-radar" cx="360" cy="110" r="22" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="3" opacity="0"/>
             <circle id="pitch-marker" cx="360" cy="110" r="12" fill="#FACC15" opacity="0"/>
           </svg>
           <div style="display:flex;flex-direction:column;gap:14px;">
