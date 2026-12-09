@@ -37,95 +37,212 @@ from .rights_matting import (
     download_direct_image_url,
     download_wikimedia_photo,
     fetch_wikimedia_file_by_title,
+    is_grayscale_image,
     matte_subject_birefnet,
+    search_wikimedia_editorial_candidates,
     search_wikimedia_editorial_photo,
 )
 from .thumbnail_gen import generate_multiplatform_covers
 from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
 
 
+def _load_used_wikimedia_titles(project_dir: Path) -> set[str]:
+    reg_path = project_dir.parent / "_used_wikimedia_titles.json"
+    if reg_path.exists():
+        try:
+            data = json.loads(reg_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return {str(x).strip().lower() for x in data}
+        except Exception:
+            pass
+    return set()
+
+
+def _record_used_wikimedia_title(project_dir: Path, title: str) -> None:
+    if not title:
+        return
+    reg_path = project_dir.parent / "_used_wikimedia_titles.json"
+    used = _load_used_wikimedia_titles(project_dir)
+    used.add(title.strip().lower())
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.write_text(json.dumps(sorted(used), indent=2), encoding="utf-8")
+
+
+def _fetch_and_matte_slot(
+    project_dir: Path,
+    raw_photo: Path,
+    cutout_abs: Path,
+    manifest: TimelineManifest,
+    direct_url: str = "",
+    wiki_file: str = "",
+    query: str = "",
+    boost_keywords: Optional[list] = None,
+    kit_context: str = "club",
+    photo_style: str = "action",
+) -> bool:
+    """Download a context-matched, non-duplicate, color editorial photo and matte it."""
+    downloaded = False
+    attribution_line = ""
+    used_titles = _load_used_wikimedia_titles(project_dir)
+
+    if direct_url:
+        downloaded = download_direct_image_url(direct_url, raw_photo)
+        attribution_line = str(manifest.payload.get("subject_attribution", "")).strip()
+
+    if not downloaded and wiki_file:
+        try:
+            exact_meta = fetch_wikimedia_file_by_title(wiki_file)
+            if exact_meta and download_wikimedia_photo(exact_meta, raw_photo):
+                downloaded = True
+                attribution_line = exact_meta.attribution_line
+                _record_used_wikimedia_title(project_dir, exact_meta.title)
+                print(f"[render_pipeline] Locked exact Wikimedia photo: {exact_meta.title}", flush=True)
+        except Exception as exc:
+            print(f"[render_pipeline] Exact Wikimedia file warning ({wiki_file}): {exc}", flush=True)
+
+    if not downloaded and query:
+        try:
+            cands = search_wikimedia_editorial_candidates(
+                query=query,
+                prefer_portrait=True,
+                boost_keywords=boost_keywords,
+                kit_context=kit_context,
+                photo_style=photo_style,
+                exclude_titles=used_titles,
+            )
+            if not cands and used_titles:
+                # Relax dedup only if zero unused candidates exist
+                cands = search_wikimedia_editorial_candidates(
+                    query=query,
+                    prefer_portrait=True,
+                    boost_keywords=boost_keywords,
+                    kit_context=kit_context,
+                    photo_style=photo_style,
+                )
+        except Exception as exc:
+            print(f"[render_pipeline] Wikimedia search warning ({query}): {exc}", flush=True)
+            cands = []
+
+        for meta in cands[:6]:
+            if download_wikimedia_photo(meta, raw_photo):
+                if photo_style == "action" and is_grayscale_image(raw_photo):
+                    print(f"[render_pipeline] Rejected grayscale/B&W candidate: {meta.title}", flush=True)
+                    raw_photo.unlink(missing_ok=True)
+                    continue
+                downloaded = True
+                attribution_line = meta.attribution_line
+                _record_used_wikimedia_title(project_dir, meta.title)
+                print(f"[render_pipeline] Selected editorial photo ({kit_context}/{photo_style}): {meta.title}", flush=True)
+                break
+
+    if downloaded and raw_photo.exists():
+        matte_subject_birefnet(raw_photo, cutout_abs)
+        if attribution_line and attribution_line not in manifest.description:
+            manifest.description = manifest.description.rstrip() + f"\n\n{attribution_line}"
+        return True
+    return False
+
+
 def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
-    """Fetch CC0/PD/CC BY editorial photos via explicit override or MediaWiki API and matte with BiRefNet."""
+    """Fetch CC0/PD/CC BY editorial photos matching club/international & action context and matte."""
     assets_dir = project_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
 
-    subject_direct_url = str(p.get("subject_image_url", "")).strip()
-    subject_wiki_file = str(p.get("subject_wikimedia_file", "")).strip()
-    subject_query = str(p.get("wikimedia_subject_query", "")).strip()
+    kit_context = str(p.get("kit_context") or "club").strip().lower()
+    default_style = "presser" if manifest.format_id == "F2" else "action"
+    photo_style = str(p.get("photo_style") or default_style).strip().lower()
+    boost_kw = p.get("wikimedia_boost_keywords") or ["barcelona", "2024", "2025", "2026"]
+
+    # Primary hero cutout
     cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_abs = project_dir / cutout_rel
-
     if allow_network and not cutout_abs.exists():
-        raw_photo = assets_dir / "raw_subject_photo.jpg"
-        downloaded = False
-        attribution_line = ""
+        _fetch_and_matte_slot(
+            project_dir=project_dir,
+            raw_photo=assets_dir / "raw_subject_photo.jpg",
+            cutout_abs=cutout_abs,
+            manifest=manifest,
+            direct_url=str(p.get("subject_image_url", "")).strip(),
+            wiki_file=str(p.get("subject_wikimedia_file", "")).strip(),
+            query=str(p.get("wikimedia_subject_query", "")).strip(),
+            boost_keywords=boost_kw,
+            kit_context=kit_context,
+            photo_style=photo_style,
+        )
 
-        # Priority 1: Explicit direct image URL override
-        if subject_direct_url:
-            downloaded = download_direct_image_url(subject_direct_url, raw_photo)
-            attribution_line = str(p.get("subject_attribution", "")).strip()
-            if downloaded:
-                print(f"[render_pipeline] Downloaded explicit subject_image_url override.")
-
-        # Priority 2: Exact Wikimedia Commons File:... override (e.g. solo portrait)
-        if not downloaded and subject_wiki_file:
-            try:
-                exact_meta = fetch_wikimedia_file_by_title(subject_wiki_file)
-                if exact_meta and download_wikimedia_photo(exact_meta, raw_photo):
-                    downloaded = True
-                    attribution_line = exact_meta.attribution_line
-                    print(f"[render_pipeline] Locked exact Wikimedia portrait: {exact_meta.title}")
-            except Exception as exc:
-                print(f"[render_pipeline] Exact Wikimedia file warning ({subject_wiki_file}): {exc}")
-
-        # Priority 3: Ranked Wikimedia Commons search
-        if not downloaded and subject_query:
-            try:
-                meta = search_wikimedia_editorial_photo(
-                    subject_query,
-                    prefer_portrait=True,
-                    boost_keywords=p.get("wikimedia_boost_keywords") or ["barcelona", "barca", "2024", "2025", "2026"],
-                )
-            except Exception as exc:
-                print(f"[render_pipeline] Wikimedia search warning: {exc}")
-                meta = None
-            if meta:
-                if download_wikimedia_photo(meta, raw_photo):
-                    downloaded = True
-                    attribution_line = meta.attribution_line
-                else:
-                    print(f"[render_pipeline] Wikimedia download rate-limited for {meta.title}; continuing without cutout.")
-
-        if downloaded and raw_photo.exists():
-            matte_subject_birefnet(raw_photo, cutout_abs)
-            if attribution_line and attribution_line not in manifest.description:
-                manifest.description = manifest.description.rstrip() + f"\n\n{attribution_line}"
-
-    # Guarantee cutout file exists (2x2 transparent PNG fallback prevents 404 if network throttles)
     if not cutout_abs.exists():
         from PIL import Image as _Image
 
         cutout_abs.parent.mkdir(parents=True, exist_ok=True)
         _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(cutout_abs, format="PNG")
 
-    # Ensure real Z1 stadium background photo exists (Wikimedia Commons night stadium -> rich fallback)
+    # Format 5 dual player cutouts (left + right club action shots)
+    if manifest.format_id == "F5":
+        for side, q_key, file_key, kw_key, default_rel in (
+            ("left", "wikimedia_left_query", "left_wikimedia_file", "left_boost_keywords", "assets/left_cutout.png"),
+            ("right", "wikimedia_right_query", "right_wikimedia_file", "right_boost_keywords", "assets/right_cutout.png"),
+        ):
+            s_rel = str(p.get(f"{side}_cutout") or default_rel)
+            s_abs = project_dir / s_rel
+            s_query = str(p.get(q_key, "")).strip()
+            s_file = str(p.get(file_key, "")).strip()
+            if allow_network and not s_abs.exists() and (s_query or s_file):
+                _fetch_and_matte_slot(
+                    project_dir=project_dir,
+                    raw_photo=assets_dir / f"raw_{side}_photo.jpg",
+                    cutout_abs=s_abs,
+                    manifest=manifest,
+                    wiki_file=s_file,
+                    query=s_query,
+                    boost_keywords=p.get(kw_key) or boost_kw,
+                    kit_context=kit_context,
+                    photo_style=photo_style,
+                )
+            if not s_abs.exists():
+                from PIL import Image as _Image
+
+                s_abs.parent.mkdir(parents=True, exist_ok=True)
+                _Image.new("RGBA", (2, 2), (0, 0, 0, 0)).save(s_abs, format="PNG")
+
+    # Unique Z1 stadium / match background photo (deduplicated across batch)
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
     if allow_network and not bg_abs.exists():
-        bg_query = str(p.get("wikimedia_bg_query", "Camp Nou football stadium night"))
+        bg_query = str(p.get("wikimedia_bg_query", "football stadium night match"))
+        used_titles = _load_used_wikimedia_titles(project_dir)
         try:
-            bg_meta = search_wikimedia_editorial_photo(bg_query, min_width=1000, min_height=650)
-            if bg_meta and download_wikimedia_photo(bg_meta, bg_abs):
-                from PIL import Image as _BgImage, ImageOps as _BgOps
+            bg_boost = p.get("bg_boost_keywords") or []
+            bg_cands = search_wikimedia_editorial_candidates(
+                bg_query,
+                min_width=1000,
+                min_height=650,
+                boost_keywords=bg_boost,
+                kit_context="any",
+                photo_style="stadium",
+                exclude_titles=used_titles,
+            )
+            if not bg_cands and used_titles:
+                bg_cands = search_wikimedia_editorial_candidates(
+                    bg_query, min_width=1000, min_height=650, kit_context="any", photo_style="stadium"
+                )
+            for bg_meta in bg_cands[:5]:
+                if download_wikimedia_photo(bg_meta, bg_abs):
+                    if is_grayscale_image(bg_abs):
+                        bg_abs.unlink(missing_ok=True)
+                        continue
+                    from PIL import Image as _BgImage, ImageOps as _BgOps
 
-                _im = _BgImage.open(bg_abs).convert("RGB")
-                _im = _BgOps.fit(_im, (1080, 1920), method=_BgImage.Resampling.LANCZOS, centering=(0.5, 0.35))
-                _im.save(bg_abs, format="JPEG", quality=90)
-                if bg_meta.attribution_line not in manifest.description:
-                    manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
+                    _im = _BgImage.open(bg_abs).convert("RGB")
+                    _im = _BgOps.fit(_im, (1080, 1920), method=_BgImage.Resampling.LANCZOS, centering=(0.5, 0.35))
+                    _im.save(bg_abs, format="JPEG", quality=90)
+                    _record_used_wikimedia_title(project_dir, bg_meta.title)
+                    print(f"[render_pipeline] Selected unique stadium BG: {bg_meta.title}", flush=True)
+                    if bg_meta.attribution_line not in manifest.description:
+                        manifest.description = manifest.description.rstrip() + f"\n{bg_meta.attribution_line}"
+                    break
         except Exception as exc:
-            print(f"[render_pipeline] Stadium BG fetch warning: {exc}")
+            print(f"[render_pipeline] Stadium BG fetch warning: {exc}", flush=True)
 
     if not bg_abs.exists():
         import numpy as np

@@ -81,6 +81,16 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
 
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
+    left_url = html.escape(str(p.get("left_cutout", "")))
+    right_url = html.escape(str(p.get("right_cutout", "")))
+    if manifest.format_id == "F5" and left_url and right_url:
+        z3_cutout_html = (
+            f'<div class="z3-cutout" style="left:90px;width:900px;justify-content:space-between;">'
+            f'<img src="{left_url}" alt="" style="width:47%;" />'
+            f'<img src="{right_url}" alt="" style="width:47%;" /></div>'
+        )
+    else:
+        z3_cutout_html = f'<div class="z3-cutout"><img src="{hero_url}" alt="" /></div>' 
     raw_pill, raw_badge, raw_headline = _format_cover_defaults(manifest)
     status_pill = html.escape(raw_pill)
     cover_headline = html.escape(raw_headline)
@@ -167,7 +177,7 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
   <div id="cover-root" data-composition-id="lotus_cover" data-width="1080" data-height="1920" data-duration="0.1">
     <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
-    <div class="z3-cutout"><img src="{hero_url}" alt="" /></div>
+{z3_cutout_html}
     <div class="cover-safe-box">
       <div class="top-bar">
         <span class="crimson-pill">{status_pill}</span>

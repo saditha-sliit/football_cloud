@@ -9,22 +9,70 @@
     "status_pill": "VERSUS",
     "header_title": "HEAD-TO-HEAD VERSUS • 2026/27",
     "cover_headline": "YAMAL VS VINICIUS JR",
-    "wikimedia_subject_query": "Lamine Yamal",
-    "wikimedia_boost_keywords": ["barcelona", "spain", "2024", "2025", "2026"],
-    "wikimedia_bg_query": "Camp Nou football stadium night",
+    "kit_context": "club",
+    "photo_style": "action",
+    "wikimedia_subject_query": "Pedri FC Barcelona match",
+    "wikimedia_left_query": "Lamine Yamal FC Barcelona",
+    "left_boost_keywords": [
+      "fc barcelona",
+      "barcelona",
+      "barca",
+      "laliga",
+      "match",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_right_query": "Vinicius Junior Real Madrid match",
+    "right_boost_keywords": [
+      "real madrid",
+      "madrid",
+      "bernabeu",
+      "laliga",
+      "match",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_bg_query": "Santiago Bernabeu stadium interior pitch match Madrid",
     "bg_image": "assets/bg_stadium.jpg",
     "hero_cutout": "assets/hero_cutout.png",
+    "left_cutout": "assets/left_cutout.png",
+    "right_cutout": "assets/right_cutout.png",
     "left_name": "LAMINE YAMAL",
     "right_name": "VINICIUS JR",
     "left_club": "BAR",
     "right_club": "RMA",
     "versus_stats": [
-      {"label": "GOALS + ASSISTS", "left": "24", "right": "22", "lpct": 54},
-      {"label": "KEY PASSES / 90", "left": "3.4", "right": "2.7", "lpct": 58},
-      {"label": "DRIBBLE SUCCESS", "left": "64%", "right": "55%", "lpct": 56}
+      {
+        "label": "GOALS + ASSISTS",
+        "left": "24",
+        "right": "22",
+        "lpct": 54
+      },
+      {
+        "label": "KEY PASSES / 90",
+        "left": "3.4",
+        "right": "2.7",
+        "lpct": 58
+      },
+      {
+        "label": "DRIBBLE SUCCESS",
+        "left": "64%",
+        "right": "55%",
+        "lpct": 56
+      }
     ],
     "verdict_question": "WHO IS BETTER RIGHT NOW?",
     "verdict_left": "YAMAL",
-    "verdict_right": "VINI JR"
+    "verdict_right": "VINI JR",
+    "bg_boost_keywords": [
+      "bernabeu",
+      "madrid",
+      "pitch",
+      "match",
+      "interior",
+      "night"
+    ]
   }
 }

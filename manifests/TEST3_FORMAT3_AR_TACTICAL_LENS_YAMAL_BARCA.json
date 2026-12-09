@@ -10,23 +10,54 @@
     "header_title": "BARCA AR TACTICAL LENS",
     "hook_headline": "HOW YAMAL BREAKS LOW BLOCKS",
     "target_club_code": "BAR",
-    "wikimedia_subject_query": "Lamine Yamal",
-    "wikimedia_boost_keywords": ["barcelona", "spain", "2024", "2025", "2026"],
-    "wikimedia_bg_query": "Camp Nou football stadium night",
+    "kit_context": "club",
+    "photo_style": "action",
+    "wikimedia_subject_query": "Lamine Yamal FC Barcelona match",
+    "wikimedia_boost_keywords": [
+      "fc barcelona",
+      "barcelona",
+      "barca",
+      "laliga",
+      "match",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_bg_query": "Estadi Olimpic Lluis Companys Barcelona football match pitch",
     "bg_image": "assets/bg_stadium.jpg",
     "hero_cutout": "assets/hero_cutout.png",
     "pitch_subtitle": "3D HALF-SPACE OVERLOAD • 4-2-3-1",
     "tactical_callout": "Decoy overlap drags the left-back wide, opening a 14m diagonal pocket.",
     "telemetry_metrics": [
-      {"label": "PROGRESSIVE CARRIES", "val": "9.4 / 90", "pct": 92},
-      {"label": "SHOT-CREATING ACTIONS", "val": "6.8 / 90", "pct": 85},
-      {"label": "HALF-SPACE PASS ACC", "val": "88.4%", "pct": 88}
+      {
+        "label": "PROGRESSIVE CARRIES",
+        "val": "9.4 / 90",
+        "pct": 92
+      },
+      {
+        "label": "SHOT-CREATING ACTIONS",
+        "val": "6.8 / 90",
+        "pct": 85
+      },
+      {
+        "label": "HALF-SPACE PASS ACC",
+        "val": "88.4%",
+        "pct": 88
+      }
     ],
     "verdict_question": "MOST DANGEROUS RW IN EUROPE?",
     "verdict_left": "TOP 1 NOW",
     "verdict_right": "WAIT FOR UCL",
     "voice": "en-GB-RyanNeural",
     "voice_rate": "+10%",
-    "voiceover_script": "Watch how Lamine Yamal unlocks a compact back five without even beating two defenders. As Barcelona's right-back makes a decoy overlap, the opposing left-back is forced to step out wide. That single decoy run opens a fourteen-meter diagonal pocket inside the right half-space. Yamal averages nine point four progressive carries and six point eight shot-creating actions per ninety, hitting eighty-eight percent of his half-space passes. Is he already the most dangerous right winger in Europe?"
+    "voiceover_script": "Watch how Lamine Yamal unlocks a compact back five without even beating two defenders. As Barcelona's right-back makes a decoy overlap, the opposing left-back is forced to step out wide. That single decoy run opens a fourteen-meter diagonal pocket inside the right half-space. Yamal averages nine point four progressive carries and six point eight shot-creating actions per ninety, hitting eighty-eight percent of his half-space passes. Is he already the most dangerous right winger in Europe?",
+    "bg_boost_keywords": [
+      "barcelona",
+      "montjuic",
+      "olimpic",
+      "pitch",
+      "match",
+      "night"
+    ]
   }
 }

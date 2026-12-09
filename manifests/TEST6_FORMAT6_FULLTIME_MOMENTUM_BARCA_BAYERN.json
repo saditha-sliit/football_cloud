@@ -9,9 +9,22 @@
     "status_pill": "FULL TIME",
     "header_title": "FULL-TIME PULSE • UCL NIGHT",
     "cover_headline": "BARCA 4-1 BAYERN PULSE",
-    "wikimedia_subject_query": "Raphinha Barcelona",
-    "wikimedia_boost_keywords": ["barcelona", "brasil", "2024", "2025", "2026"],
-    "wikimedia_bg_query": "Camp Nou football stadium night",
+    "kit_context": "club",
+    "photo_style": "action",
+    "wikimedia_subject_query": "Robert Lewandowski FC Barcelona match celebration",
+    "wikimedia_boost_keywords": [
+      "fc barcelona",
+      "barcelona",
+      "match",
+      "playing",
+      "celebration",
+      "goal",
+      "2023",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "wikimedia_bg_query": "Allianz Arena Munich interior pitch football match night",
     "bg_image": "assets/bg_stadium.jpg",
     "hero_cutout": "assets/hero_cutout.png",
     "home_team": "BARCELONA",
@@ -20,6 +33,14 @@
     "away_score": "1",
     "xg_summary": "xG: 2.84 — 1.12  •  BIG CHANCES: 5 — 1",
     "motm_badge": "MOTM: RAPHINHA (9.6)",
-    "reaction_cta": "STATEMENT WIN OR BAYERN COLLAPSE?"
+    "reaction_cta": "STATEMENT WIN OR BAYERN COLLAPSE?",
+    "bg_boost_keywords": [
+      "allianz",
+      "munich",
+      "bayern",
+      "pitch",
+      "match",
+      "night"
+    ]
   }
 }

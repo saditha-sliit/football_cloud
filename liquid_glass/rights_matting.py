@@ -1,12 +1,15 @@
-"""Rights-Safe Editorial Photo Ingestion & MIT BiRefNet Subject Matting (rights_matting.py).
+"""Rights-Safe Editorial Photo Ingestion & MIT BiRefNet/ISNet Subject Matting (rights_matting.py).
 
 - Queries Wikimedia Commons via MediaWiki Action API (prop=imageinfo&iiprop=url|extmetadata)
-- Supports exact Wikimedia file override (`fetch_wikimedia_file_by_title`) and direct URL override (`download_direct_image_url`)
-- Prefers CC0 / Public Domain / CC BY ahead of CC BY-SA to avoid ShareAlike friction on matted cutouts
-- Enforces min_width >= 1000 and min_height >= 650 (blocking low-res thumbnails)
-- Pre-scales input <= 1024px before running MIT-licensed BiRefNet-general via rembg (with 90s timeout
-  and fast fallback so CPU runners never hang or OOM), and caps cutout <= 960x1280
-- Generates clean 3-letter typographic club codes (no trademarked crests)
+- Supports exact Wikimedia file override (`fetch_wikimedia_file_by_title`) and direct URL override
+- Context-aware ranking:
+  - `kit_context="club"` boosts club match photos & penalizes national-team/Euro/World Cup kits
+  - `kit_context="international"` boosts national-team kits & penalizes club kits
+  - `photo_style="action"` boosts match/celebration/playing shots & penalizes suits/galas/pressers/B&W
+- Deduplicates across a batch via `exclude_titles` so no two shorts reuse the same image
+- Rejects grayscale/B&W photos for color action/cover slots via `is_grayscale_image`
+- Matting waterfall: MIT BiRefNet-general (<=1024px, 90s timeout) -> fast ISNet-general-use (~4s CPU)
+  -> feathered alpha-vignette fallback (never a harsh unmatted rectangle).
 """
 
 from __future__ import annotations
@@ -16,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
+import numpy as np
 from PIL import Image
 import requests
 
@@ -25,6 +29,8 @@ WIKIMEDIA_USER_AGENT = "LotusXI-EditorialBot/33.0 (https://github.com/saditha-sl
 
 PREFERRED_LICENSES = ("cc0", "public domain", "pd", "cc by ", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0")
 FALLBACK_LICENSES = ("cc by-sa", "cc-by-sa")
+
+_REMBG_SESSIONS: Dict[str, object] = {}
 
 CLUB_3_LETTER_CODES: Dict[str, str] = {
     "barcelona": "BAR",
@@ -66,6 +72,19 @@ def club_to_3letter(club_name: str) -> str:
 
 def _strip_html(raw: str) -> str:
     return re.sub(r"<[^>]+>", "", raw or "").strip()
+
+
+def is_grayscale_image(image_path: str | Path) -> bool:
+    """Return True if the image is monochrome/grayscale (e.g., B&W gala portrait)."""
+    try:
+        im = Image.open(image_path).convert("RGB")
+        im.thumbnail((160, 160))
+        arr = np.asarray(im, dtype=np.float32)
+        rg = np.mean(np.abs(arr[:, :, 0] - arr[:, :, 1]))
+        gb = np.mean(np.abs(arr[:, :, 1] - arr[:, :, 2]))
+        return float(rg + gb) < 8.0
+    except Exception:
+        return False
 
 
 def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMeta]:
@@ -133,14 +152,17 @@ def download_direct_image_url(url: str, out_path: Path) -> bool:
     return False
 
 
-def search_wikimedia_editorial_photo(
+def search_wikimedia_editorial_candidates(
     query: str,
     min_width: int = 1000,
     min_height: int = 650,
     prefer_portrait: bool = False,
     boost_keywords: Optional[List[str]] = None,
-) -> Optional[EditorialPhotoMeta]:
-    """Fetch highest-ranked rights-safe Wikimedia Commons photo (preferring CC0/PD/CC BY)."""
+    kit_context: str = "club",
+    photo_style: str = "action",
+    exclude_titles: Optional[Set[str]] = None,
+) -> List[EditorialPhotoMeta]:
+    """Return ranked list of rights-safe Wikimedia Commons photos matching kit/style context."""
     api = "https://commons.wikimedia.org/w/api.php"
     headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
     params = {
@@ -149,7 +171,7 @@ def search_wikimedia_editorial_photo(
         "generator": "search",
         "gsrsearch": f"filetype:bitmap {query}",
         "gsrnamespace": 6,
-        "gsrlimit": 12,
+        "gsrlimit": 24,
         "prop": "imageinfo",
         "iiprop": "url|size|extmetadata",
         "iiurlwidth": 1200,
@@ -158,12 +180,16 @@ def search_wikimedia_editorial_photo(
     resp.raise_for_status()
     pages = resp.json().get("query", {}).get("pages", {})
 
+    excluded = {t.strip().lower() for t in (exclude_titles or set())}
     preferred: List[EditorialPhotoMeta] = []
     fallback: List[EditorialPhotoMeta] = []
 
     for page in pages.values():
         infos = page.get("imageinfo") or []
         if not infos:
+            continue
+        title_raw = str(page.get("title", ""))
+        if title_raw.strip().lower() in excluded:
             continue
         ii = infos[0]
         w, h = int(ii.get("width", 0)), int(ii.get("height", 0))
@@ -180,7 +206,7 @@ def search_wikimedia_editorial_photo(
             continue
 
         meta = EditorialPhotoMeta(
-            title=str(page.get("title", "")),
+            title=title_raw,
             url=str(ii.get("url", "")),
             width=w,
             height=h,
@@ -195,78 +221,186 @@ def search_wikimedia_editorial_photo(
         elif any(tok in lic_low for tok in FALLBACK_LICENSES):
             fallback.append(meta)
 
-    pool = preferred if preferred else fallback
+    pool = preferred + fallback if preferred else fallback
     if not pool:
-        return None
+        return []
 
-    bad_group_tokens = (
-        "champions", "world cup", "world_cup", "trophy", "squad", "team", "group",
+    intl_tokens = (
+        "spain", "espana", "españa", "seleccion", "selección", "roja",
+        "brazil", "brasil", "selecao", "seleção", "cbf",
+        "euro 2024", "euro_2024", "uefa euro", "world cup", "world_cup",
+        "copa america", "copa_america", "nations league", "national team", "olympic",
+        "england", "france", "germany", "argentina", "portugal",
+    )
+    club_tokens = (
+        "fc barcelona", "barcelona", "barca", "barça", "real madrid", "madrid",
+        "bayern", "liverpool", "arsenal", "inter", "city", "chelsea", "psg",
+        "la liga", "laliga", "champions league", "ucl", "camp nou", "montjuic",
+        "bernabeu", "anfield", "allianz", "club", "fc ",
+    )
+    action_tokens = (
+        "match", " vs ", "vs.", "playing", "action", "celebrat", "goal",
+        "dribbl", "kick", "pitch", "stadium", "game", "final", "derby", "clasico",
+    )
+    formal_bad_tokens = (
+        "suit", "gala", "ceremony", "award", "ballon", "red carpet", "tuxedo",
+        "press", "conference", "interview", "black and white", "monochrome", "b&w",
+        "statue", "mural", "graffiti", "shirtless", "logo", "crest",
+    )
+    old_group_tokens = (
+        "trophy", "squad", "team photo", "group",
         "2014", "2010", "2012", "2015", "2016", "2017", "2018",
     )
-    good_recent_tokens = ("2026", "2025", "2024", "2023", "portrait", "closeup", "cropped")
+    good_recent_tokens = ("2026", "2025", "2024", "2023")
     extra_kw = [k.lower() for k in (boost_keywords or [])]
+    pref_set = {m.title for m in preferred}
 
     def _score(m: EditorialPhotoMeta) -> float:
         title_l = m.title.lower()
         score = min(m.width * m.height, 4_000_000) / 1_000_000.0
+        if m.title in pref_set:
+            score += 4.0
+
         aspect = m.width / max(1.0, float(m.height))
         if prefer_portrait:
-            if 0.55 <= aspect <= 1.15:
-                score += 12.0
-            elif aspect > 1.45:
-                score -= 6.0
-            if any(tok in title_l for tok in bad_group_tokens):
-                score -= 18.0
+            if 0.55 <= aspect <= 1.25:
+                score += 10.0
+            elif aspect > 1.55:
+                score -= 5.0
+            if any(tok in title_l for tok in old_group_tokens):
+                score -= 16.0
+
         if any(tok in title_l for tok in good_recent_tokens):
             score += 5.0
+
+        if kit_context == "club":
+            if any(tok in title_l for tok in club_tokens):
+                score += 14.0
+            if any(tok in title_l for tok in intl_tokens):
+                score -= 22.0
+        elif kit_context == "international":
+            if any(tok in title_l for tok in intl_tokens):
+                score += 14.0
+            if any(tok in title_l for tok in club_tokens):
+                score -= 18.0
+
+        if photo_style == "action":
+            if any(tok in title_l for tok in action_tokens):
+                score += 10.0
+            if any(tok in title_l for tok in formal_bad_tokens):
+                score -= 26.0
+        elif photo_style == "presser":
+            if any(tok in title_l for tok in ("press", "portrait", "cropped", "closeup")):
+                score += 8.0
+        elif photo_style == "stadium":
+            stadium_good = (
+                "pitch", "match", "night", "floodlight", "interior", "crowd", "stands",
+                "vs ", "champions league", "laliga", "field", "kickoff", "arena", "stadium",
+            )
+            stadium_bad = (
+                "statue", "entrance", "gate", "turnstile", "parking", "exterior", "facade",
+                "construction", "demolition", "museum", "shop", "logo", "map", "plan",
+                "model", "metro", "station", "sign", "plaque", "monument", "ticket", "stairs",
+                "corridor", "dressing", "bench", "black and white", "monochrome",
+            )
+            if any(tok in title_l for tok in stadium_good):
+                score += 12.0
+            if any(tok in title_l for tok in stadium_bad):
+                score -= 28.0
+
         for kw in extra_kw:
             if kw in title_l:
                 score += 7.0
         return score
 
     pool.sort(key=_score, reverse=True)
-    return pool[0]
+    return pool
 
 
-def _run_rembg_birefnet(img: Image.Image) -> Image.Image:
+def search_wikimedia_editorial_photo(
+    query: str,
+    min_width: int = 1000,
+    min_height: int = 650,
+    prefer_portrait: bool = False,
+    boost_keywords: Optional[List[str]] = None,
+    kit_context: str = "club",
+    photo_style: str = "action",
+    exclude_titles: Optional[Set[str]] = None,
+) -> Optional[EditorialPhotoMeta]:
+    """Fetch highest-ranked rights-safe Wikimedia Commons photo."""
+    cands = search_wikimedia_editorial_candidates(
+        query=query,
+        min_width=min_width,
+        min_height=min_height,
+        prefer_portrait=prefer_portrait,
+        boost_keywords=boost_keywords,
+        kit_context=kit_context,
+        photo_style=photo_style,
+        exclude_titles=exclude_titles,
+    )
+    return cands[0] if cands else None
+
+
+def _run_rembg_model(img: Image.Image, model_name: str) -> Image.Image:
     from rembg import new_session, remove
 
-    session = new_session("birefnet-general")
+    session = _REMBG_SESSIONS.get(model_name)
+    if session is None:
+        session = new_session(model_name)
+        _REMBG_SESSIONS[model_name] = session
     return remove(img, session=session)
 
 
+def _feathered_oval_fallback(in_image: str | Path, out: Path) -> Path:
+    """Soft radial-alpha vignette fallback (never leaves harsh rectangular edges)."""
+    img = Image.open(in_image).convert("RGBA")
+    w, h = img.size
+    target_w = min(w, int(h * 0.85))
+    left = max(0, (w - target_w) // 2)
+    cropped = img.crop((left, 0, left + target_w, h))
+    cropped.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+    cw, ch = cropped.size
+
+    yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+    nx = (xx - cw * 0.5) / (cw * 0.46)
+    ny = (yy - ch * 0.42) / (ch * 0.48)
+    dist = np.sqrt(nx * nx + ny * ny)
+    alpha = np.clip((1.05 - dist) / 0.35, 0.0, 1.0)
+    # Also softly fade the bottom 18%
+    bottom_fade = np.clip((ch - yy) / (ch * 0.18), 0.0, 1.0)
+    mask = (alpha * bottom_fade * 255.0).astype(np.uint8)
+    cropped.putalpha(Image.fromarray(mask, mode="L"))
+    cropped.save(out, format="PNG", optimize=True, compress_level=9)
+    return out
+
+
 def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_sec: int = 90) -> Path:
-    """Run MIT-licensed BiRefNet-general via rembg (pre-scaled <= 1024px, 90s timeout, <= 960x1280)."""
+    """Matte subject with BiRefNet-general -> fast ISNet-general-use fallback -> feathered alpha fallback."""
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
-    try:
-        img = Image.open(in_image).convert("RGBA")
-        # Pre-scale large photos to <= 1024px so CPU ONNX inference finishes in ~5-15s instead of thrashing RAM
-        img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-        print(f"[rights_matting] Running BiRefNet-general on {img.size[0]}x{img.size[1]}...", flush=True)
+    img = Image.open(in_image).convert("RGBA")
+    img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            fut = pool.submit(_run_rembg_birefnet, img)
-            cutout = fut.result(timeout=timeout_sec)
+    for model_name, t_limit in (("birefnet-general", timeout_sec), ("isnet-general-use", 45)):
+        t0 = time.monotonic()
+        try:
+            print(f"[rights_matting] Running {model_name} on {img.size[0]}x{img.size[1]}...", flush=True)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(_run_rembg_model, img, model_name)
+                cutout = fut.result(timeout=t_limit)
 
-        bbox = cutout.getbbox()
-        if bbox:
-            cutout = cutout.crop(bbox)
-        cutout.thumbnail((960, 1280), Image.Resampling.LANCZOS)
-        cutout.save(out, format="PNG", optimize=True, compress_level=9)
-        print(f"[rights_matting] BiRefNet-general completed in {time.monotonic() - t0:.1f}s -> {out.name}", flush=True)
-        return out
-    except (FuturesTimeoutError, Exception) as exc:
-        print(f"[rights_matting] BiRefNet rembg skipped/timed out ({exc}); using upper-third clean crop fallback.", flush=True)
-        img = Image.open(in_image).convert("RGBA")
-        w, h = img.size
-        target_w = min(w, int(h * 0.85))
-        left = max(0, (w - target_w) // 2)
-        cropped = img.crop((left, 0, left + target_w, h))
-        cropped.thumbnail((960, 1280), Image.Resampling.LANCZOS)
-        cropped.save(out, format="PNG", optimize=True, compress_level=9)
-        return out
+            bbox = cutout.getbbox()
+            if bbox:
+                cutout = cutout.crop(bbox)
+            cutout.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+            cutout.save(out, format="PNG", optimize=True, compress_level=9)
+            print(f"[rights_matting] {model_name} completed in {time.monotonic() - t0:.1f}s -> {out.name}", flush=True)
+            return out
+        except (FuturesTimeoutError, Exception) as exc:
+            print(f"[rights_matting] {model_name} skipped/timed out ({type(exc).__name__}: {exc}).", flush=True)
+
+    print("[rights_matting] Falling back to feathered alpha crop.", flush=True)
+    return _feathered_oval_fallback(in_image, out)
 
 
 def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:

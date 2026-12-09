@@ -226,6 +226,8 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    left_cutout_url = html.escape(str(p.get("left_cutout", "")))
+    right_cutout_url = html.escape(str(p.get("right_cutout", "")))
     header_pill = html.escape(str(p.get("status_pill", "BREAKING")))
     header_title = html.escape(str(p.get("header_title", "TRANSFER DOSSIER")))
     hook_headline = html.escape(str(p.get("hook_headline", "HAALAND TO BARCA — €120M SHOCK?")))
@@ -742,13 +744,34 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
             </defs>
             <rect x="25" y="20" width="565" height="370" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3"/>
             <rect x="165" y="20" width="285" height="118" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.5"/>
-            <rect id="f3-zone-box" x="345" y="138" width="145" height="125" rx="14" fill="rgba(250,204,21,0.14)" stroke="#FACC15" stroke-width="2.5" stroke-dasharray="8 6" opacity="0"/>
-            <circle cx="295" cy="95" r="9" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
-            <circle cx="405" cy="108" r="9" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
-            <path id="f3-run-1" d="M 520 330 Q 540 245 505 165" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-e)" opacity="0"/>
-            <path id="f3-run-2" d="M 465 315 Q 430 240 412 185" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="280" stroke-dashoffset="280" marker-end="url(#f3-arr-c)"/>
-            <path id="f3-pass-3" d="M 185 280 Q 295 215 400 180" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-g)" opacity="0"/>
-            <circle id="f3-radar" cx="410" cy="180" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="3" opacity="0"/>
+            <rect x="238" y="20" width="139" height="46" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <g id="f3-zone-box" opacity="0">
+              <rect x="342" y="138" width="150" height="122" rx="14" fill="rgba(250,204,21,0.15)" stroke="#FACC15" stroke-width="2.5" stroke-dasharray="8 6"/>
+              <rect x="352" y="144" width="130" height="24" rx="12" fill="rgba(15,23,42,0.92)" stroke="#FACC15" stroke-width="1.5"/>
+              <text x="417" y="160" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800" letter-spacing="0.06em">14M POCKET</text>
+            </g>
+            <!-- Opponent Backline Defenders -->
+            <circle cx="285" cy="95" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
+            <text x="285" y="100" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">CB</text>
+            <circle cx="408" cy="106" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
+            <text x="408" y="111" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">LB</text>
+            <!-- RB Decoy Overlap -->
+            <g id="f3-run-1" opacity="0">
+              <path d="M 526 336 Q 552 248 514 166" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-e)"/>
+              <rect x="466" y="336" width="114" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#34D399" stroke-width="1.8"/>
+              <text x="523" y="355" text-anchor="middle" fill="#34D399" font-family="Inter,sans-serif" font-size="13" font-weight="800">RB OVERLAP</text>
+            </g>
+            <!-- RW Diagonal Cut-In -->
+            <path id="f3-run-2" d="M 455 316 Q 426 244 410 192" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="280" stroke-dashoffset="280" marker-end="url(#f3-arr-c)"/>
+            <rect x="336" y="316" width="118" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#67E8F9" stroke-width="1.8"/>
+            <text x="395" y="335" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800">RW CUT-IN</text>
+            <!-- Diagonal Switch Pass -->
+            <g id="f3-pass-3" opacity="0">
+              <path d="M 155 282 Q 275 216 392 184" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-g)"/>
+              <rect x="82" y="286" width="136" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#FACC15" stroke-width="1.8"/>
+              <text x="150" y="305" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800">SWITCH PASS</text>
+            </g>
+            <circle id="f3-radar" cx="410" cy="184" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="3" opacity="0"/>
           </svg>
         </div>
       </div>
@@ -845,7 +868,10 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
         {"pos": "3", "club": "ARSENAL", "pts": "15", "gd": "+9", "delta": "•"},
         {"pos": "4", "club": "INTER", "pts": "15", "gd": "+7", "delta": "▼"},
         {"pos": "5", "club": "BAYERN", "pts": "13", "gd": "+8", "delta": "▲"},
-    ])[:5]
+        {"pos": "6", "club": "REAL MADRID", "pts": "13", "gd": "+6", "delta": "▲"},
+        {"pos": "7", "club": "ATALANTA", "pts": "12", "gd": "+7", "delta": "•"},
+        {"pos": "8", "club": "LEVERKUSEN", "pts": "12", "gd": "+5", "delta": "▼"},
+    ])[:8]
     spot_title = html.escape(str(p.get("spotlight_title", "NEXT UP: DECISIVE CLASH")))
     spot_fixture = html.escape(str(p.get("spotlight_fixture", "BARCELONA vs BAYERN")))
     spot_note = html.escape(str(p.get("spotlight_note", "Winner locks Top-2 seeding with 2 matchdays remaining.")))
@@ -853,28 +879,32 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     chip_left = html.escape(str(p.get("verdict_left", "BARCELONA")))
     chip_right = html.escape(str(p.get("verdict_right", "LIVERPOOL")))
 
-    row_html_parts = []
-    for idx, r in enumerate(rows):
+    def _render_row(idx: int, r: dict) -> str:
         pos = html.escape(str(r.get("pos", idx + 1)))
         club = html.escape(str(r.get("club", "")))
         pts = html.escape(str(r.get("pts", "")))
         gd = html.escape(str(r.get("gd", "")))
         delta = html.escape(str(r.get("delta", "•")))
         d_col = "#34D399" if "▲" in delta else ("#EF4444" if "▼" in delta else "#67E8F9")
-        row_html_parts.append(
-            f"""          <div id="f4-row-{idx}" style="display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-radius:20px;background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.14);opacity:0;">
-            <div style="display:flex;align-items:center;gap:18px;">
-              <span class="tabular" style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;color:#FACC15;width:34px;">{pos}</span>
-              <span style="font-size:28px;font-weight:800;color:#FFFFFF;letter-spacing:0.02em;">{club}</span>
-            </div>
-            <div style="display:flex;align-items:center;gap:22px;">
-              <span class="tabular" style="font-size:24px;font-weight:700;color:#94A3B8;">GD {gd}</span>
-              <span class="tabular" style="font-size:32px;font-weight:800;color:#67E8F9;">{pts} PTS</span>
-              <span style="font-size:24px;font-weight:800;color:{d_col};">{delta}</span>
-            </div>
-          </div>"""
+        return (
+            f"""            <div id="f4-row-{idx}" style="display:flex;align-items:center;justify-content:space-between;padding:24px 22px;border-radius:22px;background:rgba(15,23,42,0.78);border:1px solid rgba(255,255,255,0.16);opacity:0;">
+              <div style="display:flex;align-items:center;gap:18px;">
+                <span class="tabular" style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:40px;font-weight:800;color:#FACC15;width:38px;">{pos}</span>
+                <span style="font-size:30px;font-weight:800;color:#FFFFFF;letter-spacing:0.02em;">{club}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:22px;">
+                <span class="tabular" style="font-size:24px;font-weight:700;color:#94A3B8;">GD {gd}</span>
+                <span class="tabular" style="font-size:34px;font-weight:800;color:#67E8F9;">{pts} PTS</span>
+                <span style="font-size:24px;font-weight:800;color:{d_col};">{delta}</span>
+              </div>
+            </div>"""
         )
-    rows_html = "\n".join(row_html_parts)
+
+    page1_rows = rows[:4]
+    page2_rows = rows[4:8]
+    has_page2 = len(page2_rows) > 0
+    rows_p1_html = "\n".join(_render_row(i, r) for i, r in enumerate(page1_rows))
+    rows_p2_html = "\n".join(_render_row(i + 4, r) for i, r in enumerate(page2_rows))
 
     words_json = json.dumps(
         [{"w": wt.word, "s": ms_to_sec(wt.start_ms), "e": ms_to_sec(wt.end_ms)} for wt in manifest.word_timings],
@@ -904,9 +934,9 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     }}
     .f4-ladder-pos {{ position:absolute; left:120px; top:430px; width:768px; height:690px; }}
     .f4-ladder-card {{
-      width:100%; height:100%; border-radius:32px; padding:24px;
+      width:100%; height:100%; border-radius:32px; padding:26px 24px;
       backdrop-filter: url(#lens-768x690-r32) blur(8px) saturate(180%) brightness(1.1);
-      display:flex; flex-direction:column; justify-content:space-between;
+      display:flex; flex-direction:column; justify-content:flex-start; gap:20px;
     }}
     .f4-spot-pos {{ position:absolute; left:120px; top:500px; width:768px; height:610px; }}
     .f4-spot-card {{
@@ -951,16 +981,21 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
         <div class="f4-hook-text">{hook_headline}</div>
       </div>
 
-      <!-- Beat 2: Standings Ladder -->
+      <!-- Beat 2: Two-Window Top-8 Standings Ladder (Window 1: POS 1-4, Window 2: POS 5-8) -->
       <div class="f4-ladder-pos" id="f4-beat2-wrap" style="opacity:0;">
         <div class="liquid-glass f4-ladder-card" id="f4-ladder-inner">
           <div class="sheen-overlay" id="f4-ladder-sheen"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;">LIVE STANDINGS LADDER</span>
-            <span style="font-size:18px;font-weight:700;color:#34D399;">TOP 8 AUTOMATIC</span>
+            <span style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;">LIVE TOP-8 LADDER</span>
+            <span id="f4-page-badge" style="padding:6px 16px;border-radius:14px;background:rgba(52,211,153,0.18);border:1px solid #34D399;font-size:18px;font-weight:800;color:#34D399;">TOP 8 • POS 1–4</span>
           </div>
-          <div style="display:flex;flex-direction:column;gap:14px;">
-{rows_html}
+          <div style="position:relative;flex:1;width:100%;">
+            <div id="f4-window-1" style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;">
+{rows_p1_html}
+            </div>
+            <div id="f4-window-2" style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;opacity:0;">
+{rows_p2_html}
+            </div>
           </div>
         </div>
       </div>
@@ -1011,10 +1046,25 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     tl.to("#z3-hero", {{ opacity: 0.30, scale: 0.94, duration: 0.443 }}, 2.000);
     tl.set("#f4-beat2-wrap", {{ opacity: 1 }}, 2.000);
     tl.fromTo("#f4-ladder-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.000);
-    for (let r = 0; r < 5; r++) {{
-      tl.fromTo(`#f4-row-${{r}}`, {{ opacity: 0, x: -18 }}, {{ opacity: 1, x: 0, duration: 0.28, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.35 + r * 0.22);
+    // Window 1: POS 1-4 (2.0s - 10.0s)
+    for (let r = 0; r < 4; r++) {{
+      if (document.getElementById(`f4-row-${{r}}`)) {{
+        tl.fromTo(`#f4-row-${{r}}`, {{ opacity: 0, x: -18 }}, {{ opacity: 1, x: 0, duration: 0.28, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.35 + r * 0.22);
+      }}
     }}
-    tl.fromTo("#f4-ladder-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 6.500);
+    tl.fromTo("#f4-ladder-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 5.800);
+    // Window 2: POS 5-8 (10.0s - 18.0s)
+    if ({str(has_page2).lower()}) {{
+      tl.to("#f4-window-1", {{ opacity: 0, x: -24, duration: 0.28 }}, 9.800);
+      tl.call(() => {{ const b = document.getElementById("f4-page-badge"); if (b) b.textContent = "TOP 8 • POS 5–8"; }}, null, 10.000);
+      tl.set("#f4-window-2", {{ opacity: 1 }}, 10.050);
+      for (let r = 4; r < 8; r++) {{
+        if (document.getElementById(`f4-row-${{r}}`)) {{
+          tl.fromTo(`#f4-row-${{r}}`, {{ opacity: 0, x: 24 }}, {{ opacity: 1, x: 0, duration: 0.28, ease: lotusSpringEase("SPRING_SNAPPY") }}, 10.10 + (r - 4) * 0.22);
+        }}
+      }}
+      tl.fromTo("#f4-ladder-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 13.500);
+    }}
 
     // Beat 3: Spotlight (18.0s - 27.0s)
     tl.to("#f4-beat2-wrap", {{ opacity: 0, y: -20, duration: 0.167 }}, 17.833);
@@ -1046,6 +1096,8 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    left_cutout_url = html.escape(str(p.get("left_cutout", "")))
+    right_cutout_url = html.escape(str(p.get("right_cutout", "")))
     header_title = html.escape(str(p.get("header_title", "HEAD-TO-HEAD VERSUS • 2026/27")))
     left_name = html.escape(str(p.get("left_name", "LAMINE YAMAL")))
     right_name = html.escape(str(p.get("right_name", "VINICIUS JR")))
@@ -1132,9 +1184,7 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
     <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
-    <div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;">
-      <img class="z3-cutout-img" src="{hero_url}" alt="" />
-    </div>
+    {f'<div class="z3-cutout-wrap" id="z3-hero" style="left:100px;top:340px;width:880px;height:460px;display:flex;justify-content:space-between;align-items:flex-start;"><img class="z3-cutout-img" src="{left_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /><img class="z3-cutout-img" src="{right_cutout_url}" alt="" style="width:46%;height:100%;object-fit:contain;object-position:center top;" /></div>' if (left_cutout_url and right_cutout_url) else f'<div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;"><img class="z3-cutout-img" src="{hero_url}" alt="" /></div>'}
 
     <div class="z4-layer">
       <div class="f5-header-pos">
