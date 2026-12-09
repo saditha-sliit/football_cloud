@@ -6,7 +6,8 @@ Compiles validated Format 1 (Glass Breaking HUD, 28,000ms) and Format 2
 - Single paused timeline registered to window.__timelines["lotus_main"] AFTER all tweens
 - color-interpolation-filters="sRGB" + backdrop-filter: url(#lens-...) FIRST before blur(8px)
 - Asymmetric overhead specular rim (0.55 top, 0.30 bottom, 0.20 sides)
-- Subtle translucent "LOTUS XI" wordmark inside Header Pill (never stacked in a second glass box)
+- Beat 4 tactical pitch with crisp SVG arrowheads and role badges (#9, RW, LW)
+- Format 2 raised portrait zone (y=368..798) for clean face/shoulder clearance above quote plate
 - Zero display/visibility/autoAlpha tweens on .clip; zero CSS transform + GSAP x/y collisions
 """
 
@@ -15,7 +16,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 from .spring_baker import export_springs_js_snippet
 from .timeline_spec import TimelineManifest, ms_to_sec
@@ -43,7 +44,7 @@ def _shared_css() -> str:
     return """
     @font-face {
       font-family: 'Inter';
-      src: local('Inter'), url('assets/fonts/Inter-Variable.ttf') format('truetype');
+      src: local('Inter'), local('DejaVu Sans');
       font-weight: 100 900;
       font-style: normal;
       font-display: block;
@@ -106,7 +107,6 @@ def _shared_css() -> str:
       z-index: 4;
       pointer-events: none;
     }
-    /* Smoked Liquid Glass Material with asymmetric overhead specular rim */
     .liquid-glass {
       position: relative;
       background: rgba(12, 18, 32, 0.55);
@@ -182,7 +182,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     header_title = html.escape(str(p.get("header_title", "TRANSFER DOSSIER")))
     hook_headline = html.escape(str(p.get("hook_headline", "HAALAND TO BARCA — €120M SHOCK?")))
     tiles = p.get("dossier_tiles", [])[:3]
-    certainty_stage = int(p.get("certainty_stage", 1))  # 0=RUMOR,1=REPORTED,2=AGREED,3=OFFICIAL
+    certainty_stage = int(p.get("certainty_stage", 1))
     quote_text = html.escape(str(p.get("quote_text", "")))
     quote_source = html.escape(str(p.get("quote_source", "Per Spanish Reports • Dec 2026")))
     tactical_role = html.escape(str(p.get("tactical_role", "TARGET #9 • CAMP NOU")))
@@ -338,16 +338,42 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f1-pitch-card" id="f1-pitch-inner">
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;text-transform:uppercase;">{tactical_role}</div>
           <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:rgba(11,18,32,0.85);border:1px solid rgba(255,255,255,0.16);">
+            <defs>
+              <marker id="arrow-emerald" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>
+              </marker>
+              <marker id="arrow-cyan" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/>
+              </marker>
+              <marker id="arrow-gold" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/>
+              </marker>
+            </defs>
             <rect id="pitch-outline" x="30" y="20" width="660" height="340" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3" stroke-dasharray="2000" stroke-dashoffset="2000"/>
             <rect x="190" y="20" width="340" height="125" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.5"/>
             <circle cx="360" cy="360" r="80" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5"/>
+            <!-- Opponent CB markers -->
             <circle cx="305" cy="95" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
             <circle cx="435" cy="112" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
-            <path id="pitch-decoy" d="M 255 295 Q 215 210 175 130" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" opacity="0"/>
-            <path id="pitch-pass" d="M 575 275 Q 480 205 368 116" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" opacity="0"/>
-            <path id="pitch-arc" d="M 160 280 Q 300 190 360 110" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320"/>
+            <!-- 3 animated tactical lines with arrowheads -->
+            <path id="pitch-decoy" d="M 255 295 Q 215 210 175 130" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-emerald)" opacity="0"/>
+            <path id="pitch-pass" d="M 575 275 Q 480 205 376 122" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-gold)" opacity="0"/>
+            <path id="pitch-arc" d="M 160 280 Q 300 190 352 118" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" marker-end="url(#arrow-cyan)"/>
+            <!-- Compact high-contrast role pills (#9, RW, LW) -->
+            <g id="pitch-lbl-lw" opacity="0">
+              <rect x="232" y="298" width="46" height="26" rx="13" fill="#0F172A" stroke="#34D399" stroke-width="2"/>
+              <text x="255" y="316" fill="#34D399" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">LW</text>
+            </g>
+            <g id="pitch-lbl-9" opacity="0">
+              <rect x="134" y="284" width="46" height="26" rx="13" fill="#0F172A" stroke="#67E8F9" stroke-width="2"/>
+              <text x="157" y="302" fill="#67E8F9" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">#9</text>
+            </g>
+            <g id="pitch-lbl-rw" opacity="0">
+              <rect x="556" y="278" width="48" height="26" rx="13" fill="#0F172A" stroke="#FACC15" stroke-width="2"/>
+              <text x="580" y="296" fill="#FACC15" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">RW</text>
+            </g>
             <circle id="pitch-radar" cx="360" cy="110" r="22" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="3" opacity="0"/>
-            <circle id="pitch-marker" cx="360" cy="110" r="12" fill="#FACC15" opacity="0"/>
+            <circle id="pitch-marker" cx="360" cy="110" r="11" fill="#FACC15" opacity="0"/>
           </svg>
           <div style="display:flex;flex-direction:column;gap:14px;">
             <div>
@@ -423,9 +449,10 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.set("#f1-beat4-wrap", {{ opacity: 1 }}, 16.5);
     tl.fromTo("#f1-pitch-inner", {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 16.5);
     tl.to("#pitch-outline", {{ strokeDashoffset: 0, duration: 0.567, ease: "power2.out" }}, 16.6);
-    tl.to("#pitch-decoy", {{ opacity: 0.92, duration: 0.450, ease: "power2.out" }}, 17.000);
+    tl.to(["#pitch-decoy", "#pitch-lbl-lw"], {{ opacity: 0.94, duration: 0.420, ease: "power2.out" }}, 17.000);
+    tl.to("#pitch-lbl-9", {{ opacity: 1, duration: 0.250, ease: "power2.out" }}, 17.120);
     tl.to("#pitch-arc", {{ strokeDashoffset: 0, duration: 0.583, ease: "power2.out" }}, 17.167);
-    tl.to("#pitch-pass", {{ opacity: 0.95, duration: 0.500, ease: "power2.out" }}, 17.450);
+    tl.to(["#pitch-pass", "#pitch-lbl-rw"], {{ opacity: 0.96, duration: 0.480, ease: "power2.out" }}, 17.450);
     tl.to("#pitch-marker", {{ opacity: 1, duration: 0.18 }}, 17.750);
     tl.fromTo("#pitch-radar", {{ opacity: 0.9, attr: {{ r: 12 }} }}, {{ opacity: 0, attr: {{ r: 44 }}, duration: 0.600 }}, 17.750);
     tl.to("#f1-bar-a", {{ width: "92%", duration: 1.0, ease: "power2.out" }}, 18.0);
@@ -472,7 +499,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
 def _compile_format2_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_presser.jpg")))
-    portrait_url = html.escape(str(p.get("hero_cutout", "assets/portrait_cutout.png")))
+    portrait_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/portrait_cutout.png"))
     header_title = html.escape(str(p.get("header_title", "POST-MATCH PRESSER • DEC 2026")))
     speaker = html.escape(str(p.get("speaker_name", "HANSI FLICK • BARCELONA")))
     clause1 = html.escape(str(p.get("quote_clause_1", "")))
@@ -516,7 +543,8 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
-    <div class="z3-cutout-wrap" id="z3-portrait" style="left:190px;top:290px;width:700px;height:580px;">
+    <!-- Raised solo portrait box (y=368..798) cleanly framed between header pill and quote plate -->
+    <div class="z3-cutout-wrap" id="z3-portrait" style="left:190px;top:368px;width:700px;height:430px;">
       <img class="z3-cutout-img" src="{portrait_url}" alt="" />
     </div>
 

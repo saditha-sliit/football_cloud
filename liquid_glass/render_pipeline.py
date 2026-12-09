@@ -5,10 +5,15 @@ Runs all 8 modules:
 2. geometry_gate.py  (safe zones, concentricity, 3D slab, WCAG, AABB, glyph-width line-fit)
 3. lens_map_gen.py   (NumPy SDF displacement PNGs + static Z2 scrim)
 4. spring_baker.py   (RK4 1ms spring lookup baker)
-5. audio_align.py    (pronunciation dict -> edge-tts>=7.3.1 / GCloud fallback -> trim-first -> stable-ts)
-6. audio_master.py   (BPM-locked BGM + Foley + sidechain + 40ms acrossfade + 2-pass -14 LUFS)
-7. hf_compiler.py    (HyperFrames index.html + check + snapshot + contiguous JPEG 90 render)
-8. thumbnail_gen.py  (Dedicated single-composition 1080x1920 cover PNG/JPG + 4:5 Carousel + post-processing thumbnails.set)
+5. audio_align.py    (pronunciation dict -> edge-tts>=7.3.1 / GCloud fallback -> trim-first -> faster-whisper)
+6. audio_master.py   (BPM-locked BGM + Foley + sidechain + 40ms crossfade + 2-pass -14 LUFS)
+7. hf_compiler.py    (HyperFrames index.html + check + snapshot + contiguous render)
+8. thumbnail_gen.py  (Dedicated single-composition 1080x1920 cover PNG/JPG + 4:5 Carousel)
+
+Delivery modes:
+- --preview-only (default in CI): Uploads MP4 + JPG cover to Google Drive V33_REVIEW_QUEUE
+  and upserts V33_PUBLISH_QUEUE.json (0 YouTube quota spent; approve & publish via Stage 2).
+- Direct YouTube mode: Uploads to YouTube, polls processingStatus == 'succeeded', calls thumbnails.set.
 """
 
 from __future__ import annotations
@@ -24,39 +29,80 @@ from typing import Any, Dict, Optional
 
 from .audio_align import build_synced_voiceover
 from .audio_master import generate_all_audio_assets, master_manifest_audio
+from .drive_queue import upload_preview_and_queue
 from .geometry_gate import validate_manifest_geometry
 from .hf_compiler import compile_hyperframes_html
 from .lens_map_gen import generate_all_standard_lens_maps
-from .rights_matting import download_wikimedia_photo, matte_subject_birefnet, search_wikimedia_editorial_photo
+from .rights_matting import (
+    download_direct_image_url,
+    download_wikimedia_photo,
+    fetch_wikimedia_file_by_title,
+    matte_subject_birefnet,
+    search_wikimedia_editorial_photo,
+)
 from .thumbnail_gen import generate_multiplatform_covers
 from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
 
 
 def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
-    """Fetch CC0/PD/CC BY editorial photos via MediaWiki API and matte subject with MIT BiRefNet."""
+    """Fetch CC0/PD/CC BY editorial photos via explicit override or MediaWiki API and matte with BiRefNet."""
     assets_dir = project_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
 
+    subject_direct_url = str(p.get("subject_image_url", "")).strip()
+    subject_wiki_file = str(p.get("subject_wikimedia_file", "")).strip()
     subject_query = str(p.get("wikimedia_subject_query", "")).strip()
     cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_abs = project_dir / cutout_rel
-    if allow_network and subject_query and not cutout_abs.exists():
-        try:
-            meta = search_wikimedia_editorial_photo(subject_query, prefer_portrait=True, boost_keywords=p.get("wikimedia_boost_keywords") or ["barcelona", "barca", "2024", "2025", "2026"])
-        except Exception as exc:
-            print(f"[render_pipeline] Wikimedia search warning: {exc}")
-            meta = None
-        if meta:
-            raw_photo = assets_dir / "raw_subject_photo.jpg"
-            if download_wikimedia_photo(meta, raw_photo):
-                matte_subject_birefnet(raw_photo, cutout_abs)
-                if meta.attribution_line not in manifest.description:
-                    manifest.description = manifest.description.rstrip() + f"\n\n{meta.attribution_line}"
-            else:
-                print(f"[render_pipeline] Wikimedia download rate-limited for {meta.title}; continuing without cutout.")
 
-    # Guarantee cutout file exists (1x1 transparent PNG fallback prevents 404 if Wikimedia throttles)
+    if allow_network and not cutout_abs.exists():
+        raw_photo = assets_dir / "raw_subject_photo.jpg"
+        downloaded = False
+        attribution_line = ""
+
+        # Priority 1: Explicit direct image URL override
+        if subject_direct_url:
+            downloaded = download_direct_image_url(subject_direct_url, raw_photo)
+            attribution_line = str(p.get("subject_attribution", "")).strip()
+            if downloaded:
+                print(f"[render_pipeline] Downloaded explicit subject_image_url override.")
+
+        # Priority 2: Exact Wikimedia Commons File:... override (e.g. solo portrait)
+        if not downloaded and subject_wiki_file:
+            try:
+                exact_meta = fetch_wikimedia_file_by_title(subject_wiki_file)
+                if exact_meta and download_wikimedia_photo(exact_meta, raw_photo):
+                    downloaded = True
+                    attribution_line = exact_meta.attribution_line
+                    print(f"[render_pipeline] Locked exact Wikimedia portrait: {exact_meta.title}")
+            except Exception as exc:
+                print(f"[render_pipeline] Exact Wikimedia file warning ({subject_wiki_file}): {exc}")
+
+        # Priority 3: Ranked Wikimedia Commons search
+        if not downloaded and subject_query:
+            try:
+                meta = search_wikimedia_editorial_photo(
+                    subject_query,
+                    prefer_portrait=True,
+                    boost_keywords=p.get("wikimedia_boost_keywords") or ["barcelona", "barca", "2024", "2025", "2026"],
+                )
+            except Exception as exc:
+                print(f"[render_pipeline] Wikimedia search warning: {exc}")
+                meta = None
+            if meta:
+                if download_wikimedia_photo(meta, raw_photo):
+                    downloaded = True
+                    attribution_line = meta.attribution_line
+                else:
+                    print(f"[render_pipeline] Wikimedia download rate-limited for {meta.title}; continuing without cutout.")
+
+        if downloaded and raw_photo.exists():
+            matte_subject_birefnet(raw_photo, cutout_abs)
+            if attribution_line and attribution_line not in manifest.description:
+                manifest.description = manifest.description.rstrip() + f"\n\n{attribution_line}"
+
+    # Guarantee cutout file exists (2x2 transparent PNG fallback prevents 404 if network throttles)
     if not cutout_abs.exists():
         from PIL import Image as _Image
 
@@ -71,7 +117,6 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         try:
             bg_meta = search_wikimedia_editorial_photo(bg_query, min_width=1000, min_height=650)
             if bg_meta and download_wikimedia_photo(bg_meta, bg_abs):
-                # Crop/resize cleanly to 1080x1920 vertical editorial stadium frame
                 from PIL import Image as _BgImage, ImageOps as _BgOps
 
                 _im = _BgImage.open(bg_abs).convert("RGB")
@@ -159,7 +204,6 @@ def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, f
         check=True,
     )
 
-    # Guarantee QA snapshots exist from the actual rendered MP4 even if snapshot dir differed
     if not list(snap_dir.glob("*.png")) and out_video_only.exists():
         for sec_at in ["0", "2.5", "4.8"]:
             subprocess.run(
@@ -216,9 +260,9 @@ def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Pa
 def _upload_youtube_private_and_set_thumbnail(
     mp4_path: Path,
     manifest: TimelineManifest,
-    thumb_png_path: Path,
+    thumb_path: Path,
 ) -> Optional[str]:
-    """Upload private Short, poll videos.list processingStatus == 'succeeded', then call thumbnails.set."""
+    """Upload Short directly, poll videos.list processingStatus == 'succeeded', then call thumbnails.set."""
     client_id = os.environ.get("YT_CLIENT_ID", "").strip()
     client_secret = os.environ.get("YT_CLIENT_SECRET", "").strip()
     refresh_token = os.environ.get("YT_REFRESH_TOKEN", "").strip()
@@ -252,12 +296,11 @@ def _upload_youtube_private_and_set_thumbnail(
     media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True)
     resp = youtube.videos().insert(part="snippet,status", body=body, media_body=media).execute()
     vid_id = resp.get("id")
-    print(f"[render_pipeline] Uploaded PRIVATE Short: https://youtu.be/{vid_id}")
+    print(f"[render_pipeline] Uploaded Short: https://youtu.be/{vid_id}")
 
-    # Nov 3, 2026 YouTube Data API rule: poll processingStatus == 'succeeded' BEFORE thumbnails.set on Shorts
-    if vid_id and thumb_png_path.exists():
+    if vid_id and thumb_path.exists():
         processed = False
-        for _ in range(24):  # up to 120s
+        for _ in range(24):
             status_resp = youtube.videos().list(part="processingDetails", id=vid_id).execute()
             items = status_resp.get("items") or []
             p_status = items[0].get("processingDetails", {}).get("processingStatus") if items else None
@@ -269,12 +312,12 @@ def _upload_youtube_private_and_set_thumbnail(
             time.sleep(5)
 
         if processed:
-            mime = "image/jpeg" if thumb_png_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-            thumb_media = MediaFileUpload(str(thumb_png_path), mimetype=mime, resumable=False)
+            mime = "image/jpeg" if thumb_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            thumb_media = MediaFileUpload(str(thumb_path), mimetype=mime, resumable=False)
             youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
-            print(f"[render_pipeline] thumbnails.set succeeded for {vid_id} ({thumb_png_path.name})")
+            print(f"[render_pipeline] thumbnails.set succeeded for {vid_id} ({thumb_path.name})")
         else:
-            print(f"[render_pipeline] Warning: processingStatus did not reach succeeded; Frame 0 fallback active.")
+            print("[render_pipeline] Warning: processingStatus did not reach succeeded; Frame 0 fallback active.")
 
     return vid_id
 
@@ -284,6 +327,7 @@ def run_pipeline(
     repo_root: str | Path,
     dry_run_compile_only: bool = False,
     private_only: bool = True,
+    preview_only: bool = False,
 ) -> Dict[str, Any]:
     root = Path(repo_root).resolve()
     raw = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -308,7 +352,7 @@ def run_pipeline(
     if gsap_src.exists():
         shutil.copy2(gsap_src, build_dir / "assets" / "gsap.min.js")
 
-    # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> Post-Trim stable-ts
+    # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> faster-whisper
     vo_wav: Optional[Path] = None
     if manifest.voiced and manifest.payload.get("voiceover_script"):
         if not dry_run_compile_only:
@@ -360,18 +404,38 @@ def run_pipeline(
     if dry_run_compile_only:
         return result
 
-    # 8. HyperFrames Check -> Snapshot -> Contiguous Render -> Mux -> Private Upload + thumbnails.set
+    # 8. HyperFrames Check -> Snapshot -> Contiguous Render -> Mux
     video_only = build_dir / f"{manifest.slug}_video_only.mp4"
     hf_check = _run_hyperframes_check_and_render(build_dir, video_only, fps=manifest.fps)
     final_mp4 = root / "output" / f"{manifest.slug}.mp4"
     _mux_video_and_audio(video_only, audio_master, final_mp4)
-    yt_id = _upload_youtube_private_and_set_thumbnail(
-        final_mp4, manifest, Path(str(cover_meta["thumb_cover_png"]))
-    )
 
     result["hyperframes_check"] = hf_check
     result["final_mp4"] = str(final_mp4)
-    result["youtube_video_id"] = yt_id
+
+    # 9. Delivery: Stage-1 Drive Preview Queue (0 YT quota) OR Direct YouTube Upload
+    cover_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
+    if preview_only:
+        drive_info = upload_preview_and_queue(
+            mp4_path=final_mp4,
+            cover_path=cover_jpg,
+            slug=manifest.slug,
+            format_id=manifest.format_id,
+            title=manifest.title,
+            description=manifest.description,
+            default_privacy="private" if private_only else "public",
+            tags=list(manifest.payload.get("tags") or ["football", "shorts", "lotusxi"]),
+        )
+        result["delivery_mode"] = "drive_preview_queue"
+        result["drive_preview"] = drive_info
+        result["youtube_video_id"] = None
+    else:
+        yt_id = _upload_youtube_private_and_set_thumbnail(
+            final_mp4, manifest, Path(str(cover_meta["thumb_cover_png"]))
+        )
+        result["delivery_mode"] = "direct_youtube"
+        result["youtube_video_id"] = yt_id
+
     return result
 
 
@@ -380,7 +444,13 @@ def main() -> None:
     parser.add_argument("--manifest", required=True, help="Path to JSON manifest")
     parser.add_argument("--repo-root", default=".", help="Repository root directory")
     parser.add_argument("--dry-run", action="store_true", help="Compile HTML + covers + master audio without Chromium")
-    parser.add_argument("--private-only", action="store_true", default=True, help="Force YouTube privacyStatus=private")
+    parser.add_argument("--private-only", action="store_true", default=False, help="Force YouTube privacyStatus=private")
+    parser.add_argument(
+        "--preview-only",
+        action="store_true",
+        default=False,
+        help="Upload MP4 + cover to Drive V33_REVIEW_QUEUE & V33_PUBLISH_QUEUE.json instead of YouTube",
+    )
     args = parser.parse_args()
 
     report = run_pipeline(
@@ -388,6 +458,7 @@ def main() -> None:
         repo_root=args.repo_root,
         dry_run_compile_only=args.dry_run,
         private_only=args.private_only,
+        preview_only=args.preview_only,
     )
     print(json.dumps(report, indent=2))
 

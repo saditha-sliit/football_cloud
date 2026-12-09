@@ -1,9 +1,10 @@
 """Rights-Safe Editorial Photo Ingestion & MIT BiRefNet Subject Matting (rights_matting.py).
 
 - Queries Wikimedia Commons via MediaWiki Action API (prop=imageinfo&iiprop=url|extmetadata)
+- Supports exact Wikimedia file override (`fetch_wikimedia_file_by_title`) and direct URL override (`download_direct_image_url`)
 - Prefers CC0 / Public Domain / CC BY ahead of CC BY-SA to avoid ShareAlike friction on matted cutouts
 - Enforces min_width >= 1000 and min_height >= 650 (blocking low-res thumbnails)
-- Runs MIT-licensed BiRefNet-general via local CPU rembg (never BRIA CC BY-NC 4.0 weights)
+- Runs MIT-licensed BiRefNet-general via local CPU rembg (never BRIA CC BY-NC 4.0 weights) and caps cutout <= 960x1280
 - Generates clean 3-letter typographic club codes (no trademarked crests)
 """
 
@@ -63,6 +64,71 @@ def club_to_3letter(club_name: str) -> str:
 
 def _strip_html(raw: str) -> str:
     return re.sub(r"<[^>]+>", "", raw or "").strip()
+
+
+def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMeta]:
+    """Fetch exact Wikimedia Commons file metadata (e.g., 'File:2022 Hansi Flick (cropped).jpg')."""
+    norm_title = file_title.strip()
+    if not norm_title:
+        return None
+    if not norm_title.lower().startswith("file:"):
+        norm_title = f"File:{norm_title}"
+
+    api = "https://commons.wikimedia.org/w/api.php"
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+    params = {
+        "action": "query",
+        "format": "json",
+        "titles": norm_title,
+        "prop": "imageinfo",
+        "iiprop": "url|size|extmetadata",
+        "iiurlwidth": 1600,
+    }
+    resp = requests.get(api, params=params, headers=headers, timeout=20)
+    resp.raise_for_status()
+    pages = resp.json().get("query", {}).get("pages", {})
+    for page in pages.values():
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        ii = infos[0]
+        ext = ii.get("extmetadata", {})
+        lic_short = _strip_html(ext.get("LicenseShortName", {}).get("value", "")) or "CC BY"
+        lic_url = _strip_html(ext.get("LicenseUrl", {}).get("value", ""))
+        artist = _strip_html(ext.get("Artist", {}).get("value", "Wikimedia Commons"))
+        return EditorialPhotoMeta(
+            title=str(page.get("title", norm_title)),
+            url=str(ii.get("url", "")),
+            width=int(ii.get("width", 0)),
+            height=int(ii.get("height", 0)),
+            artist=artist,
+            license_short=lic_short,
+            license_url=lic_url,
+            attribution_line=f"Photo: {artist} ({lic_short}) via Wikimedia Commons",
+            thumb_url=str(ii.get("thumburl", "")),
+        )
+    return None
+
+
+def download_direct_image_url(url: str, out_path: Path) -> bool:
+    """Download an explicit manifest-specified image URL with RFC User-Agent and backoff."""
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT, "Accept": "image/*"}
+    for attempt in range(4):
+        try:
+            r = requests.get(url, headers=headers, timeout=30)
+            if r.status_code in (429, 503):
+                wait_s = max(int(r.headers.get("Retry-After", 0) or 0), 2 ** (attempt + 1))
+                time.sleep(wait_s)
+                continue
+            r.raise_for_status()
+            if len(r.content) > 4096:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(r.content)
+                return True
+        except Exception as exc:
+            print(f"[rights_matting] direct download attempt {attempt + 1} error: {exc}")
+            time.sleep(2 ** attempt)
+    return False
 
 
 def search_wikimedia_editorial_photo(
@@ -131,8 +197,11 @@ def search_wikimedia_editorial_photo(
     if not pool:
         return None
 
-    bad_group_tokens = ("champions", "world cup", "world_cup", "trophy", "squad", "team", "group", "2014", "2010", "2012", "2015", "2016", "2017", "2018")
-    good_recent_tokens = ("2026", "2025", "2024", "2023", "portrait", "closeup", "press", "conference")
+    bad_group_tokens = (
+        "champions", "world cup", "world_cup", "trophy", "squad", "team", "group",
+        "2014", "2010", "2012", "2015", "2016", "2017", "2018",
+    )
+    good_recent_tokens = ("2026", "2025", "2024", "2023", "portrait", "closeup", "cropped")
     extra_kw = [k.lower() for k in (boost_keywords or [])]
 
     def _score(m: EditorialPhotoMeta) -> float:
@@ -158,7 +227,7 @@ def search_wikimedia_editorial_photo(
 
 
 def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
-    """Run MIT-licensed BiRefNet-general via rembg (zero BRIA CC BY-NC weights)."""
+    """Run MIT-licensed BiRefNet-general via rembg (zero BRIA CC BY-NC weights) and cap <= 960x1280."""
     out = Path(out_png)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -167,14 +236,17 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
         session = new_session("birefnet-general")
         img = Image.open(in_image).convert("RGBA")
         cutout = remove(img, session=session)
-        cutout.save(out)
+        # Trim empty transparent margins so framing top-alignment is exact across portraits
+        bbox = cutout.getbbox()
+        if bbox:
+            cutout = cutout.crop(bbox)
+        cutout.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+        cutout.save(out, format="PNG", optimize=True, compress_level=9)
         return out
     except Exception as exc:
-        # Clean upper-third feathered fallback if rembg weights are not cached locally
         print(f"[rights_matting] BiRefNet rembg skipped ({exc}); using upper-third clean crop fallback.")
         img = Image.open(in_image).convert("RGBA")
         w, h = img.size
-        # Upper-third bias (top 20% anchor) so player/manager heads are never clipped
         target_w = min(w, int(h * 0.85))
         left = max(0, (w - target_w) // 2)
         cropped = img.crop((left, 0, left + target_w, h))

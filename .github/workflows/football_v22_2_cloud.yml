@@ -10,15 +10,19 @@ on:
         type: boolean
         default: false
       run_v33_liquid_glass:
-        description: 'Run V33 Liquid Glass HyperFrames Private Test Mode (skips legacy V25 job)'
+        description: 'Run V33 Liquid Glass HyperFrames Stage 1 (skips legacy V25 job)'
         type: boolean
         default: false
       v33_manifest_path:
         description: "V33 manifest path ('ALL_TESTS' runs Format 1 + Format 2)"
         required: false
         default: "ALL_TESTS"
+      v33_preview_only:
+        description: 'Stage 1 Drive Preview Queue only (0 YouTube quota; approve & publish in Stage 2)'
+        type: boolean
+        default: true
       v33_private_only:
-        description: 'Force private_only YouTube upload for V33 Liquid Glass'
+        description: 'Force private_only visibility (for direct YT upload or default queue privacy)'
         type: boolean
         default: true
   # Low-Frequency Backup Safety Net (2x/day only -> ~2 mins/day idle cost max):
@@ -26,7 +30,7 @@ on:
     - cron: '15 11,23 * * *'
 
 concurrency:
-  group: lotus-xi-cloud-publisher
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_v33_liquid_glass == true) && 'lotus-xi-v33-preview' || 'lotus-xi-cloud-publisher' }}
   cancel-in-progress: false
 
 permissions:
@@ -152,8 +156,9 @@ jobs:
             ~/.cache/ms-playwright
             ~/.cache/hyperframes
             ~/.u2net
+            ~/.rembg
             ~/.cache/huggingface
-          key: lotus-xi-v33-browsers-birefnet-${{ runner.os }}-v1
+          key: lotus-xi-v33-browsers-birefnet-${{ runner.os }}-v2
 
       - name: Install V33 system FFmpeg, fonts, Node & Python deps
         run: |
@@ -173,35 +178,41 @@ jobs:
           python3 -m liquid_glass.geometry_gate
           python3 -m liquid_glass.spring_baker
 
-      - name: Render V33 Private Test Mode Shorts & Covers
+      - name: Render V33 Liquid Glass Shorts & Covers (Drive Preview or Direct YT)
         env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           GOOGLE_CLOUD_TTS_KEY: ${{ secrets.GOOGLE_CLOUD_TTS_KEY }}
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
         run: |
-          PRIV_FLAG=""
+          EXTRA_FLAGS=""
           if [ "${{ inputs.v33_private_only }}" = "true" ]; then
-            PRIV_FLAG="--private-only"
+            EXTRA_FLAGS="$EXTRA_FLAGS --private-only"
+          fi
+          if [ "${{ inputs.v33_preview_only }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
           fi
           if [ "${{ inputs.v33_manifest_path }}" = "ALL_TESTS" ] || [ -z "${{ inputs.v33_manifest_path }}" ]; then
             python3 -m liquid_glass.render_pipeline \
               --manifest manifests/TEST1_FORMAT1_GLASS_BREAKING_HUD_HAALAND_BARCA.json \
-              $PRIV_FLAG
+              $EXTRA_FLAGS
             python3 -m liquid_glass.render_pipeline \
               --manifest manifests/TEST2_FORMAT2_LIQUID_QUOTE_VAULT_FLICK_CAMP_NOU.json \
-              $PRIV_FLAG
+              $EXTRA_FLAGS
           else
             python3 -m liquid_glass.render_pipeline \
               --manifest "${{ inputs.v33_manifest_path }}" \
-              $PRIV_FLAG
+              $EXTRA_FLAGS
           fi
 
       - name: Upload V33 Rendered MP4s, Covers & QA Snapshots
         uses: actions/upload-artifact@v4
         with:
-          name: lotus-xi-v33-private-test-outputs
+          name: lotus-xi-v33-preview-outputs
           path: |
             output/*.mp4
             output/covers/*

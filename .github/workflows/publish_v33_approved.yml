@@ -1,0 +1,67 @@
+name: Lotus XI V33 Fast Publisher (Drive Array -> YouTube)
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_slugs:
+        description: "Optional: comma-separated slugs to approve now, or 'ALL_REVIEW' (leave blank to publish items already marked 'approved'/'pending' in V33_PUBLISH_QUEUE.json)"
+        required: false
+        default: ""
+      privacy_override:
+        description: "Override privacyStatus for this publish run"
+        type: choice
+        default: "keep_queue"
+        options:
+          - keep_queue
+          - private
+          - unlisted
+          - public
+      dry_run:
+        description: "Dry-run only (list matching Drive queue items without uploading to YouTube)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: lotus-xi-v33-publisher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-approved-v33:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install lightweight Google API client (~5s)
+        run: |
+          pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-oauthlib
+
+      - name: Publish Approved V33 Shorts from Google Drive Queue
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          python3 -m liquid_glass.publish_queue \
+            --approve-slugs "${{ inputs.approve_slugs }}" \
+            --privacy-override "${{ inputs.privacy_override }}" \
+            $DRY_FLAG

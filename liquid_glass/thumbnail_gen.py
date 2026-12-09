@@ -3,13 +3,13 @@
 Generates standalone single-composition 1080x1920 Liquid Glass covers (avoiding
 HyperFrames multi-composition snapshot issue #1047) with:
 - Zero lower kinetic caption strip
-- Enlarged 1.12x BiRefNet cutout over 45% dark editorial scrim
-- Single crimson status pill + subtle LOTUS XI wordmark + oversized 72-84px Barlow Condensed headline
-- All cover faces, badges, and headlines strictly inside x=120..888, y=360..1240
-  (survives 9:16 Shorts/Reels AND 3:4 / 4:5 Instagram profile grid crops)
+- Studio-crop-safe top pill (y=300..376) + raised solo portrait cutout (y=385..960)
+  so face & shoulders sit cleanly above the hero glass card (y=900..1240)
+- Single crimson status pill + subtle LOTUS XI wordmark + oversized Barlow Condensed headline
+- All cover faces, badges, and headlines strictly inside x=120..888, y=300..1240
 - Dual export:
   1) thumb_cover.png (< 2 MB, 1080x1920 for YouTube Shorts thumbnails.set post-processing)
-  2) thumb_cover.jpg (JPEG q92, < 2 MB, 1080x1920 for Instagram Graph API cover_url)
+  2) thumb_cover.jpg (JPEG q92, < 2 MB, 1080x1920 for YouTube & Instagram Graph API cover_url)
   3) carousel_slide1_4x5.jpg (1080x1350 center-crop, <= 5 MB for IG Carousels & X static posts)
 """
 
@@ -35,10 +35,9 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     p = manifest.payload
 
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
-    hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
     status_pill = html.escape(str(p.get("status_pill", "BREAKING" if manifest.format_id == "F1" else "PRESSER")))
 
-    # Short 3-4 word high-CTR cover headline (72-84px Barlow Condensed)
     cover_headline = html.escape(
         str(
             p.get("cover_headline")
@@ -50,7 +49,7 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     hero_badge = html.escape(
         str(
             p.get("cover_badge")
-            or (p.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK" if manifest.format_id == "F1" else "CAMP NOU WARNING")
+            or (p.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK" if manifest.format_id == "F1" else "CAMP NOU")
         ).strip()
     )
 
@@ -62,7 +61,7 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
   <style>
     @font-face {{
       font-family: 'Inter';
-      src: local('Inter'), url('assets/fonts/Inter-Variable.ttf') format('truetype');
+      src: local('Inter'), local('DejaVu Sans');
       font-weight: 100 900;
     }}
     @font-face {{
@@ -75,17 +74,21 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     #cover-root {{ position:relative; width:1080px; height:1920px; overflow:hidden; }}
     .z1-bg {{ position:absolute; inset:0; background-size:cover; background-position:center; z-index:1; }}
     .z2-scrim {{ position:absolute; inset:0; width:1080px; height:1920px; z-index:2; }}
+    /* Raised portrait framing (y=385..960) so face & shoulders sit cleanly above the hero glass card (y=900..1240) */
     .z3-cutout {{
-      position:absolute; left:120px; top:320px; width:840px; height:860px; z-index:3;
-      transform: scale(1.12); transform-origin: center top;
+      position:absolute; left:140px; top:385px; width:800px; height:575px; z-index:3;
+      display:flex; align-items:flex-start; justify-content:center;
     }}
-    .z3-cutout img {{ width:100%; height:100%; object-fit:contain; object-position:center top; filter:drop-shadow(0 22px 44px rgba(0,0,0,0.65)); }}
+    .z3-cutout img {{
+      width:100%; height:100%; object-fit:contain; object-position:center top;
+      filter:drop-shadow(0 22px 44px rgba(0,0,0,0.65));
+    }}
     .cover-safe-box {{
-      position:absolute; left:120px; top:360px; width:768px; height:880px; z-index:4;
+      position:absolute; left:120px; top:300px; width:768px; height:940px; z-index:4;
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
     .top-bar {{
-      width:100%; height:76px; border-radius:38px; padding:10px 24px;
+      width:100%; height:72px; border-radius:36px; padding:10px 24px;
       background:rgba(12,18,32,0.62); border:1px solid rgba(255,255,255,0.22);
       box-shadow:0 8px 32px rgba(0,0,0,0.3), inset 0 1px 1px rgba(255,255,255,0.55);
       backdrop-filter: url(#lens-cover-hdr) blur(8px) saturate(180%) brightness(1.1);
@@ -97,11 +100,11 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     }}
     .brand {{ font-weight:600; font-size:17px; letter-spacing:0.16em; color:rgba(241,245,249,0.75); }}
     .hero-card {{
-      width:100%; border-radius:32px; padding:26px 28px;
-      background:rgba(12,18,32,0.64); border:1px solid rgba(255,255,255,0.22);
+      width:100%; min-height:310px; border-radius:32px; padding:26px 28px;
+      background:rgba(12,18,32,0.66); border:1px solid rgba(255,255,255,0.22);
       box-shadow:0 12px 40px rgba(0,0,0,0.38), inset 0 1px 1px rgba(255,255,255,0.55), inset 0 -1px 1px rgba(255,255,255,0.30);
       backdrop-filter: url(#lens-cover-card) blur(8px) saturate(180%) brightness(1.1);
-      display:flex; flex-direction:column; align-items:center; text-align:center; gap:16px;
+      display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:16px;
     }}
     .hero-badge {{
       display:inline-block; background:#FACC15; color:#0F172A; font-family:'Barlow Condensed','Inter',sans-serif;
@@ -109,8 +112,8 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
       padding:8px 26px; border-radius:18px;
     }}
     .hero-title {{
-      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:78px;
-      line-height:1.04; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:74px;
+      line-height:1.05; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
       text-shadow:0 6px 24px rgba(0,0,0,0.65);
     }}
   </style>
@@ -167,20 +170,20 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
         scrim = Image.open(scrim_path).convert("RGBA").resize((w, h))
         canvas = Image.alpha_composite(canvas, scrim)
 
-    # Composite real BiRefNet player/manager cutout (1.12x hero framing) if available
+    # Composite real BiRefNet cutout raised cleanly at y=385..960 above the y=900..1240 hero glass card
     cutout_rel = str(manifest.payload.get("hero_cutout") or manifest.payload.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_path = build_dir / cutout_rel
     if cutout_path.exists():
         try:
             co = Image.open(cutout_path).convert("RGBA")
             if co.width > 16 and co.height > 16:
-                target_h = 900
+                target_h = 575
                 scale = target_h / float(co.height)
-                new_w = min(1040, int(co.width * scale))
+                new_w = min(820, int(co.width * scale))
                 new_h = int(co.height * (new_w / float(co.width)))
                 co = co.resize((new_w, new_h), Image.Resampling.LANCZOS)
                 cx = (w - new_w) // 2
-                cy = max(385, 1340 - new_h)
+                cy = 385
                 canvas.alpha_composite(co, (cx, cy))
         except Exception:
             pass
@@ -188,9 +191,9 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Top pill inside x=120..888, y=360..436
-    draw.rounded_rectangle([120, 300, 888, 372], radius=38, fill=(12, 18, 32, 175), outline=(255, 255, 255, 70), width=2)
-    draw.rounded_rectangle([136, 312, 340, 360], radius=26, fill=(220, 38, 38, 255))
+    # Top pill inside x=120..888, y=300..372 (Studio-crop-safe)
+    draw.rounded_rectangle([120, 300, 888, 372], radius=36, fill=(12, 18, 32, 175), outline=(255, 255, 255, 70), width=2)
+    draw.rounded_rectangle([136, 312, 340, 360], radius=24, fill=(220, 38, 38, 255))
 
     # Hero smoked glass card strictly inside x=120..888, y=900..1240
     draw.rounded_rectangle([120, 900, 888, 1240], radius=32, fill=(12, 18, 32, 185), outline=(255, 255, 255, 85), width=2)
@@ -217,7 +220,6 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     draw.text((820, 336), "LOTUS XI", fill=(241, 245, 249, 185), font=f_sm, anchor="mm")
     draw.text((504, 964), badge[:18], fill=(15, 23, 42, 255), font=f_md, anchor="mm")
 
-    # Word-wrap headline strictly inside 680px inner width of the x=120..888 hero glass card
     max_w = 680
     words = headline.split()
     chosen_font = f_lg
@@ -306,14 +308,12 @@ def generate_multiplatform_covers(
     if not captured:
         _render_cover_pillow_fallback(manifest, bd, png_path)
 
-    # Ensure PNG < 2 MB and export JPEG q92 (Instagram cover_url requires JPEG) + 4:5 Carousel crop
     img = Image.open(png_path).convert("RGB")
     if png_path.stat().st_size >= MAX_COVER_BYTES:
         img.save(png_path, format="PNG", optimize=True, compress_level=9)
 
     img.save(jpg_path, format="JPEG", quality=92, optimize=True)
 
-    # 1080x1350 (4:5) center-aligned crop covering y=285..1635 (preserves x=120..888, y=360..1240 100%)
     crop_4x5 = img.crop((0, 285, 1080, 1635))
     crop_4x5.save(carousel_path, format="JPEG", quality=92, optimize=True)
 
