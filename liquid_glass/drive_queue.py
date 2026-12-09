@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 REVIEW_FOLDER_NAME = "V33_REVIEW_QUEUE"
 QUEUE_FILENAME = "V33_PUBLISH_QUEUE.json"
+LOGS_FOLDER_NAME = "V33_LOGS"
 
 
 def get_drive_service():
@@ -271,3 +272,89 @@ def upload_preview_and_queue(
         "queue_file_id": queue_info["id"],
         "queue_file_url": queue_info["webViewLink"],
     }
+
+
+def upload_run_log(
+    log_path: Path,
+    stage: str = "stage1",
+    run_id: str = "",
+    run_number: str = "",
+    status: str = "",
+) -> Dict[str, Any]:
+    """Upload a GitHub Actions run log to Drive V33_REVIEW_QUEUE/V33_LOGS/ and update LATEST_<STAGE>.log."""
+    hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
+    if not hub_id:
+        print("[drive_queue] VIRAL_HUB_FOLDER_ID not set; skipping run log upload.")
+        return {"skipped": True, "reason": "VIRAL_HUB_FOLDER_ID not set"}
+
+    if not log_path.exists():
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(f"[drive_queue] No log output captured for {stage} run={run_id}\n", encoding="utf-8")
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    header = (
+        f"=== LOTUS XI V33 LOG ({stage.upper()}) ===\n"
+        f"Timestamp UTC: {now_iso}\n"
+        f"Run Number:    {run_number or 'local'}\n"
+        f"Run ID:        {run_id or 'local'}\n"
+        f"Job Status:    {status or 'unknown'}\n"
+        f"==========================================\n\n"
+    )
+    raw_text = log_path.read_text(encoding="utf-8", errors="replace")
+    stamped_path = log_path.with_suffix(".stamped.log")
+    stamped_path.write_text(header + raw_text, encoding="utf-8")
+
+    drive = get_drive_service()
+    review_folder_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
+    logs_folder_id = ensure_review_folder(drive, review_folder_id, LOGS_FOLDER_NAME)
+
+    tag = f"run{run_number}_{run_id}" if (run_number or run_id) else datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    drive_name = f"v33_{stage}_{tag}.log"
+    latest_name = f"LATEST_{stage.upper()}.log"
+
+    run_info = upsert_drive_file(drive, logs_folder_id, stamped_path, "text/plain", drive_name=drive_name)
+    latest_info = upsert_drive_file(drive, logs_folder_id, stamped_path, "text/plain", drive_name=latest_name)
+
+    print(f"[drive_queue] Run Log uploaded:    {run_info['webViewLink']} ({drive_name})")
+    print(f"[drive_queue] Latest Log updated:  {latest_info['webViewLink']} ({latest_name})")
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as sf:
+            sf.write(f"\n### V33 Run Log ({stage.upper()})\n")
+            sf.write(f"- **Run Log (`{drive_name}`):** [Open in Drive]({run_info['webViewLink']})\n")
+            sf.write(f"- **Latest Pointer (`{latest_name}`):** [Open in Drive]({latest_info['webViewLink']})\n")
+
+    return {
+        "logs_folder_id": logs_folder_id,
+        "run_log_id": run_info["id"],
+        "run_log_url": run_info["webViewLink"],
+        "latest_log_id": latest_info["id"],
+        "latest_log_url": latest_info["webViewLink"],
+    }
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Lotus XI V33 Drive Queue & Log Uploader")
+    parser.add_argument("--upload-log", default="", help="Path to local log file to upload to V33_LOGS")
+    parser.add_argument("--stage", default="stage1", help="Pipeline stage label (stage1 or stage2)")
+    parser.add_argument("--run-id", default="", help="GitHub Actions run ID")
+    parser.add_argument("--run-number", default="", help="GitHub Actions run number")
+    parser.add_argument("--status", default="", help="Job status")
+    args = parser.parse_args()
+
+    if args.upload_log:
+        res = upload_run_log(
+            log_path=Path(args.upload_log),
+            stage=args.stage,
+            run_id=args.run_id,
+            run_number=args.run_number,
+            status=args.status,
+        )
+        print(json.dumps(res, indent=2))
+
+
+if __name__ == "__main__":
+    main()

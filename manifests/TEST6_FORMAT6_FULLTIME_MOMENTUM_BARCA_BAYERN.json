@@ -1,0 +1,25 @@
+{
+  "slug": "2026-12-09_V33_TEST6_F6_BARCA_BAYERN_FT",
+  "format_id": "F6",
+  "title": "Barca 4-1 Bayern: 90-Min Momentum Pulse 📊",
+  "description": "Full-time momentum pulse and expected goals breakdown from Barcelona's 4-1 Champions League statement win over Bayern Munich.\n\n#Barcelona #BayernMunich #UCL #FootballShorts",
+  "fps": 30,
+  "private_only": true,
+  "payload": {
+    "status_pill": "FULL TIME",
+    "header_title": "FULL-TIME PULSE • UCL NIGHT",
+    "cover_headline": "BARCA 4-1 BAYERN PULSE",
+    "wikimedia_subject_query": "Raphinha Barcelona",
+    "wikimedia_boost_keywords": ["barcelona", "brasil", "2024", "2025", "2026"],
+    "wikimedia_bg_query": "Camp Nou football stadium night",
+    "bg_image": "assets/bg_stadium.jpg",
+    "hero_cutout": "assets/hero_cutout.png",
+    "home_team": "BARCELONA",
+    "away_team": "BAYERN",
+    "home_score": "4",
+    "away_score": "1",
+    "xg_summary": "xG: 2.84 — 1.12  •  BIG CHANCES: 5 — 1",
+    "motm_badge": "MOTM: RAPHINHA (9.6)",
+    "reaction_cta": "STATEMENT WIN OR BAYERN COLLAPSE?"
+  }
+}

@@ -28,6 +28,51 @@ from .timeline_spec import TimelineManifest
 MAX_COVER_BYTES = 2 * 1024 * 1024  # Keep < 2 MB for universal YouTube/mobile compatibility
 
 
+
+def _format_cover_defaults(manifest: TimelineManifest) -> tuple[str, str, str]:
+    """Return (status_pill, cover_badge, cover_headline) with clean F1..F6 defaults."""
+    p = manifest.payload
+    fmt = manifest.format_id
+    default_pills = {
+        "F1": "BREAKING",
+        "F2": "PRESSER",
+        "F3": "TACTICS",
+        "F4": "MATCHDAY",
+        "F5": "VERSUS",
+        "F6": "FULL TIME",
+    }
+    status_pill = str(p.get("status_pill") or default_pills.get(fmt, "LOTUS XI"))
+
+    if fmt == "F1":
+        default_badge = (p.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK").strip()
+        if default_badge == "SHOCK":
+            default_badge = "DOSSIER"
+    elif fmt == "F2":
+        default_badge = "CAMP NOU"
+    elif fmt == "F3":
+        default_badge = str(p.get("target_club_code") or "AR LENS")
+    elif fmt == "F4":
+        default_badge = "TOP-8 RACE"
+    elif fmt == "F5":
+        default_badge = f"{p.get('left_club', 'BAR')} vs {p.get('right_club', 'RMA')}"
+    elif fmt == "F6":
+        ht = str(p.get("home_team", "BAR"))[:3].upper()
+        at = str(p.get("away_team", "BAY"))[:3].upper()
+        default_badge = f"{ht} {p.get('home_score', '4')}-{p.get('away_score', '1')} {at}"
+    else:
+        default_badge = "LOTUS XI"
+
+    cover_badge = str(p.get("cover_badge") or default_badge).strip()
+    cover_headline = str(
+        p.get("cover_headline")
+        or p.get("hook_headline")
+        or p.get("quote_clause_2")
+        or p.get("spotlight_fixture")
+        or manifest.title
+    )
+    return status_pill, cover_badge, cover_headline
+
+
 def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile standalone single-composition thumb.html (data-duration=0.1) for clean snapshot."""
     od = Path(out_dir)
@@ -36,22 +81,10 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
 
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
-    status_pill = html.escape(str(p.get("status_pill", "BREAKING" if manifest.format_id == "F1" else "PRESSER")))
-
-    cover_headline = html.escape(
-        str(
-            p.get("cover_headline")
-            or p.get("hook_headline")
-            or p.get("quote_clause_2")
-            or manifest.title
-        )
-    )
-    hero_badge = html.escape(
-        str(
-            p.get("cover_badge")
-            or (p.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK" if manifest.format_id == "F1" else "CAMP NOU")
-        ).strip()
-    )
+    raw_pill, raw_badge, raw_headline = _format_cover_defaults(manifest)
+    status_pill = html.escape(raw_pill)
+    cover_headline = html.escape(raw_headline)
+    hero_badge = html.escape(raw_badge)
 
     thumb_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -209,12 +242,7 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
     f_md = ImageFont.truetype(font_path, 34) if font_path else ImageFont.load_default()
     f_lg = ImageFont.truetype(font_path, 52) if font_path else ImageFont.load_default()
 
-    status_pill = str(manifest.payload.get("status_pill", "BREAKING" if manifest.format_id == "F1" else "PRESSER"))
-    headline = str(manifest.payload.get("hook_headline") or manifest.payload.get("quote_clause_2") or manifest.title)
-    badge = str(
-        manifest.payload.get("cover_badge")
-        or (manifest.payload.get("dossier_tiles", [{}])[0].get("metric", "") + " SHOCK" if manifest.format_id == "F1" else "CAMP NOU")
-    )
+    status_pill, badge, headline = _format_cover_defaults(manifest)
 
     draw.text((238, 336), status_pill, fill=(255, 255, 255, 255), font=f_sm, anchor="mm")
     draw.text((820, 336), "LOTUS XI", fill=(241, 245, 249, 185), font=f_sm, anchor="mm")
@@ -317,7 +345,7 @@ def generate_multiplatform_covers(
     crop_4x5 = img.crop((0, 285, 1080, 1635))
     crop_4x5.save(carousel_path, format="JPEG", quality=92, optimize=True)
 
-    cover_ts_ms = 0 if manifest.format_id == "F2" else 400
+    cover_ts_ms = 0 if manifest.format_id in ("F2", "F5", "F6") else 400
     return {
         "thumb_html": str(thumb_html),
         "thumb_cover_png": str(png_path),

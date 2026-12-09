@@ -1,0 +1,34 @@
+{
+  "slug": "2026-12-09_V33_TEST4_F4_UCL_TOP8_RACE",
+  "format_id": "F4",
+  "title": "UCL Top-8 Race: 1 Point Separates Top 4 🔥",
+  "description": "The Champions League league-phase table is razor-tight heading into the final two matchdays. Who locks down the #1 seed?\n\n#ChampionsLeague #UCL #Barcelona #Liverpool #FootballShorts",
+  "fps": 30,
+  "private_only": true,
+  "payload": {
+    "status_pill": "MATCHDAY",
+    "header_title": "UCL TOP-8 RACE • DEC 2026",
+    "hook_headline": "ONE POINT SEPARATES TOP 4",
+    "wikimedia_subject_query": "Raphinha Barcelona",
+    "wikimedia_boost_keywords": ["barcelona", "brasil", "2024", "2025", "2026"],
+    "wikimedia_bg_query": "UEFA Champions League stadium night",
+    "bg_image": "assets/bg_stadium.jpg",
+    "hero_cutout": "assets/hero_cutout.png",
+    "standings_rows": [
+      {"pos": "1", "club": "LIVERPOOL", "pts": "18", "gd": "+11", "delta": "▲"},
+      {"pos": "2", "club": "BARCELONA", "pts": "16", "gd": "+14", "delta": "▲"},
+      {"pos": "3", "club": "ARSENAL", "pts": "15", "gd": "+9", "delta": "•"},
+      {"pos": "4", "club": "INTER", "pts": "15", "gd": "+7", "delta": "▼"},
+      {"pos": "5", "club": "BAYERN", "pts": "13", "gd": "+8", "delta": "▲"}
+    ],
+    "spotlight_title": "NEXT UP: DECISIVE CLASH",
+    "spotlight_fixture": "BARCELONA vs BAYERN",
+    "spotlight_note": "Winner locks Top-2 seeding with 2 matchdays remaining.",
+    "verdict_question": "WHO FINISHES #1 IN LEAGUE PHASE?",
+    "verdict_left": "BARCELONA",
+    "verdict_right": "LIVERPOOL",
+    "voice": "en-GB-RyanNeural",
+    "voice_rate": "+10%",
+    "voiceover_script": "The Champions League top-eight race just hit boiling point with two matchdays left. Liverpool hold first place on eighteen points, but Barcelona sit right behind on sixteen with a massive plus fourteen goal difference. Arsenal and Inter are locked on fifteen, while Bayern Munich climb into fifth on thirteen. Next up, Barcelona face Bayern in a genuine six-pointer for top-two seeding. Who finishes number one in the league phase?"
+  }
+}

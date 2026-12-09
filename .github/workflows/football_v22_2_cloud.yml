@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       v33_manifest_path:
-        description: "V33 manifest path ('ALL_TESTS' runs Format 1 + Format 2)"
+        description: "V33 manifest path ('ALL_F3_F6' runs F3-F6, 'ALL_TESTS' runs F1-F6, or a single manifests/*.json path)"
         required: false
         default: "ALL_TESTS"
       v33_preview_only:
@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   render-and-publish:
@@ -148,6 +148,69 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Sync Latest V33 Code & Manifests from Google Drive (V33_CODE_SYNC)
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+        run: |
+          pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-oauthlib
+          python3 - << 'PYEOF'
+          import io, json, os, zipfile
+          from pathlib import Path
+          from googleapiclient.discovery import build
+
+          hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
+          if not hub_id:
+              print("[Drive Sync] VIRAL_HUB_FOLDER_ID not set; using repo code.")
+              raise SystemExit(0)
+
+          drive_refresh = os.environ.get("DRIVE_OAUTH_REFRESH_TOKEN", "").strip()
+          cid = os.environ.get("YT_CLIENT_ID", "").strip()
+          csec = os.environ.get("YT_CLIENT_SECRET", "").strip()
+          if drive_refresh and cid and csec:
+              from google.oauth2.credentials import Credentials
+              creds = Credentials(token=None, refresh_token=drive_refresh, token_uri="https://oauth2.googleapis.com/token", client_id=cid, client_secret=csec, scopes=["https://www.googleapis.com/auth/drive"])
+          else:
+              from google.oauth2 import service_account
+              creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]), scopes=["https://www.googleapis.com/auth/drive"])
+
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          q_dir = f"'{hub_id}' in parents and name = 'V33_CODE_SYNC' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+          dirs = drive.files().list(q=q_dir, pageSize=1, fields="files(id)").execute().get("files") or []
+          if not dirs:
+              print("[Drive Sync] V33_CODE_SYNC folder not found; using repo code.")
+              raise SystemExit(0)
+
+          sync_id = dirs[0]["id"]
+          q_zip = f"'{sync_id}' in parents and name = 'v33_code_bundle.zip' and trashed = false"
+          zips = drive.files().list(q=q_zip, orderBy="modifiedTime desc", pageSize=1, fields="files(id, name, modifiedTime)").execute().get("files") or []
+          if not zips:
+              print("[Drive Sync] No v33_code_bundle.zip in V33_CODE_SYNC; using repo code.")
+              raise SystemExit(0)
+
+          data = drive.files().get_media(fileId=zips[0]["id"]).execute()
+          with zipfile.ZipFile(io.BytesIO(data)) as zf:
+              for member in zf.namelist():
+                  if member.startswith(".github/"):
+                      continue  # Never overwrite workflow YAML mid-run
+                  if member.endswith("/"):
+                      continue
+                  dest = Path(member)
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  dest.write_bytes(zf.read(member))
+          print(f"[Drive Sync] Synced v33_code_bundle.zip ({zips[0]['modifiedTime']}) from V33_CODE_SYNC.")
+          PYEOF
+          if [ -n "$(git status --porcelain liquid_glass/ manifests/)" ]; then
+            git config user.name "Lotus XI Bot"
+            git config user.email "bot@lotusxi.local"
+            git add liquid_glass/ manifests/
+            git commit -m "chore(v33): sync code/manifests from Drive V33_CODE_SYNC" || true
+            git push || echo "[Drive Sync] git push skipped (check permissions); running synced code locally."
+          fi
+
       - name: Cache npm, Chrome Headless Shell / HyperFrames & BiRefNet weights
         uses: actions/cache@v4
         with:
@@ -174,9 +237,13 @@ jobs:
 
       - name: Pre-flight V33 Syntax & Geometry Gate Audit
         run: |
-          python3 -m py_compile liquid_glass/*.py
-          python3 -m liquid_glass.geometry_gate
-          python3 -m liquid_glass.spring_baker
+          set -o pipefail
+          {
+            echo "=== Pre-flight V33 Audit (Run #${{ github.run_number }} / ID ${{ github.run_id }}) ==="
+            python3 -m py_compile liquid_glass/*.py
+            python3 -m liquid_glass.geometry_gate
+            python3 -m liquid_glass.spring_baker
+          } 2>&1 | tee /tmp/v33_stage1.log
 
       - name: Render V33 Liquid Glass Shorts & Covers (Drive Preview or Direct YT)
         env:
@@ -189,25 +256,42 @@ jobs:
           GOOGLE_CLOUD_TTS_KEY: ${{ secrets.GOOGLE_CLOUD_TTS_KEY }}
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
         run: |
-          EXTRA_FLAGS=""
-          if [ "${{ inputs.v33_private_only }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --private-only"
-          fi
-          if [ "${{ inputs.v33_preview_only }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
-          fi
-          if [ "${{ inputs.v33_manifest_path }}" = "ALL_TESTS" ] || [ -z "${{ inputs.v33_manifest_path }}" ]; then
-            python3 -m liquid_glass.render_pipeline \
-              --manifest manifests/TEST1_FORMAT1_GLASS_BREAKING_HUD_HAALAND_BARCA.json \
-              $EXTRA_FLAGS
-            python3 -m liquid_glass.render_pipeline \
-              --manifest manifests/TEST2_FORMAT2_LIQUID_QUOTE_VAULT_FLICK_CAMP_NOU.json \
-              $EXTRA_FLAGS
-          else
-            python3 -m liquid_glass.render_pipeline \
-              --manifest "${{ inputs.v33_manifest_path }}" \
-              $EXTRA_FLAGS
-          fi
+          set -o pipefail
+          {
+            EXTRA_FLAGS=""
+            if [ "${{ inputs.v33_private_only }}" = "true" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS --private-only"
+            fi
+            if [ "${{ inputs.v33_preview_only }}" = "true" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
+            fi
+            TARGET="${{ inputs.v33_manifest_path }}"
+            if [ "$TARGET" = "ALL_F3_F6" ]; then
+              for mf in \
+                manifests/TEST3_FORMAT3_AR_TACTICAL_LENS_YAMAL_BARCA.json \
+                manifests/TEST4_FORMAT4_MATCHDAY_TICKER_UCL_RACE.json \
+                manifests/TEST5_FORMAT5_SPLIT_GLASS_VERSUS_YAMAL_VINI.json \
+                manifests/TEST6_FORMAT6_FULLTIME_MOMENTUM_BARCA_BAYERN.json; do
+                echo "=== Rendering $mf ==="
+                python3 -m liquid_glass.render_pipeline --manifest "$mf" $EXTRA_FLAGS
+              done
+            elif [ "$TARGET" = "ALL_TESTS" ] || [ -z "$TARGET" ]; then
+              for mf in \
+                manifests/TEST1_FORMAT1_GLASS_BREAKING_HUD_HAALAND_BARCA.json \
+                manifests/TEST2_FORMAT2_LIQUID_QUOTE_VAULT_FLICK_CAMP_NOU.json \
+                manifests/TEST3_FORMAT3_AR_TACTICAL_LENS_YAMAL_BARCA.json \
+                manifests/TEST4_FORMAT4_MATCHDAY_TICKER_UCL_RACE.json \
+                manifests/TEST5_FORMAT5_SPLIT_GLASS_VERSUS_YAMAL_VINI.json \
+                manifests/TEST6_FORMAT6_FULLTIME_MOMENTUM_BARCA_BAYERN.json; do
+                echo "=== Rendering $mf ==="
+                python3 -m liquid_glass.render_pipeline --manifest "$mf" $EXTRA_FLAGS
+              done
+            else
+              python3 -m liquid_glass.render_pipeline \
+                --manifest "$TARGET" \
+                $EXTRA_FLAGS
+            fi
+          } 2>&1 | tee -a /tmp/v33_stage1.log
 
       - name: Upload V33 Rendered MP4s, Covers & QA Snapshots
         uses: actions/upload-artifact@v4
@@ -219,3 +303,19 @@ jobs:
             build/*/qa_snapshots/*.png
             build/*/locked_timeline_manifest.json
           retention-days: 14
+
+      - name: Upload V33 Stage 1 Log to Google Drive (V33_LOGS)
+        if: always()
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+        run: |
+          python3 -m liquid_glass.drive_queue \
+            --upload-log /tmp/v33_stage1.log \
+            --stage stage1 \
+            --run-id "${{ github.run_id }}" \
+            --run-number "${{ github.run_number }}" \
+            --status "${{ job.status }}" || true

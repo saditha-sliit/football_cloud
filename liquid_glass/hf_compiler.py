@@ -1,14 +1,12 @@
 """Module 7: Deterministic HyperFrames HTML/CSS/GSAP Compiler (hf_compiler.py).
 
-Compiles validated Format 1 (Glass Breaking HUD, 28,000ms) and Format 2
-(Liquid Quote Vault, 9,000ms) manifests into HyperFrames-compliant index.html:
-- Exact root contract: data-composition-id="lotus_main" data-width="1080" data-height="1920"
-- Single paused timeline registered to window.__timelines["lotus_main"] AFTER all tweens
-- color-interpolation-filters="sRGB" + backdrop-filter: url(#lens-...) FIRST before blur(8px)
-- Asymmetric overhead specular rim (0.55 top, 0.30 bottom, 0.20 sides)
-- Beat 4 tactical pitch with crisp SVG arrowheads and role badges (#9, RW, LW)
-- Format 2 raised portrait zone (y=368..798) for clean face/shoulder clearance above quote plate
-- Zero display/visibility/autoAlpha tweens on .clip; zero CSS transform + GSAP x/y collisions
+Compiles validated Formats 1-6 manifests into HyperFrames-compliant index.html:
+- F1: Glass Breaking HUD (28,000ms, voiced)
+- F2: Liquid Quote Vault (9,000ms, seamless loop)
+- F3: Broadcast AR Tactical Lens (34,000ms, 3D perspective slab, voiced)
+- F4: Matchday 24H Glass Ticker (32,000ms, standings ladder, voiced)
+- F5: Split-Glass Versus (12,000ms, head-to-head dual glass spine, seamless loop)
+- F6: Full-Time Momentum Pulse (10,000ms, scoreboard + xG sparkline, seamless loop)
 """
 
 from __future__ import annotations
@@ -16,7 +14,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 from .spring_baker import export_springs_js_snippet
 from .timeline_spec import TimelineManifest, ms_to_sec
@@ -170,7 +168,57 @@ def _shared_css() -> str:
       letter-spacing: 0.06em;
       color: #67E8F9;
     }
+    .caption-pos {
+      position: absolute;
+      left: 120px;
+      top: 1148px;
+      width: 768px;
+      height: 92px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .caption-pill {
+      font-family: 'Inter', sans-serif;
+      font-weight: 800;
+      font-size: 38px;
+      line-height: 1.15;
+      color: #FFFFFF;
+      text-shadow: 0 3px 14px rgba(0,0,0,0.85);
+    }
+    .caption-active {
+      display: inline-block;
+      background: #FACC15;
+      color: #0F172A;
+      padding: 2px 10px;
+      border-radius: 10px;
+    }
     .tabular { font-variant-numeric: tabular-nums; }
+    """
+
+
+def _caption_callback_js(end_sec: float, elem_id: str) -> str:
+    return f"""
+    const capEl = document.getElementById("{elem_id}");
+    tl.eventCallback("onUpdate", function() {{
+      const cur = tl.time();
+      if (!WORDS.length || cur < 0.05 || cur >= {end_sec:.3f}) {{
+        capEl.innerHTML = "";
+        return;
+      }}
+      let activeIdx = -1;
+      for (let i = 0; i < WORDS.length; i++) {{
+        if (cur >= WORDS[i].s && cur <= WORDS[i].e + 0.12) {{ activeIdx = i; }}
+      }}
+      if (activeIdx < 0) return;
+      const winStart = Math.floor(activeIdx / 4) * 4;
+      const slice = WORDS.slice(winStart, winStart + 4);
+      capEl.innerHTML = slice.map((item, k) => {{
+        const isAct = (winStart + k) === activeIdx;
+        return isAct ? `<span class="caption-active">${{item.w}}</span>` : item.w;
+      }}).join(" ");
+    }});
     """
 
 
@@ -235,14 +283,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
       line-height:1.08; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
       text-shadow:0 4px 20px rgba(0,0,0,0.65);
     }}
-    .f1-caption-pos {{ position:absolute; left:120px; top:1148px; width:768px; height:92px; display:flex; align-items:center; justify-content:center; text-align:center; }}
-    .f1-caption-pill {{
-      font-family:'Inter',sans-serif; font-weight:800; font-size:38px; line-height:1.15;
-      color:#FFFFFF; text-shadow:0 3px 14px rgba(0,0,0,0.85);
-    }}
-    .f1-caption-active {{
-      display:inline-block; background:#FACC15; color:#0F172A; padding:2px 10px; border-radius:10px;
-    }}
     .f1-dossier-pos {{ position:absolute; left:120px; top:820px; width:768px; height:310px; perspective:1000px; }}
     .f1-dossier-card {{
       width:100%; height:100%; border-radius:32px; padding:12px;
@@ -285,7 +325,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     </div>
 
     <div class="z4-layer">
-      <!-- Header Pill (x=64..1016, y=292..372) with integrated subtle LOTUS XI wordmark -->
       <div class="f1-header-pos">
         <div class="liquid-glass f1-header-card" id="f1-header-inner">
           <div class="sheen-overlay" id="f1-header-sheen"></div>
@@ -295,12 +334,10 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Beat 1 Hook Headline (visible at Frame 0, opacity 1.0) -->
       <div class="f1-hook-pos" id="f1-beat1-hook">
         <div class="f1-hook-text">{hook_headline}</div>
       </div>
 
-      <!-- Beat 2 Dossier Card (2.0s - 8.5s) -->
       <div class="f1-dossier-pos" id="f1-beat2-wrap" style="opacity:0;">
         <div class="liquid-glass f1-dossier-card" id="f1-dossier-inner">
           <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">
@@ -313,7 +350,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Beat 3 Certainty Ladder & Quote Card (8.5s - 16.5s) -->
       <div class="f1-quote-pos" id="f1-beat3-wrap" style="opacity:0;">
         <div class="liquid-glass f1-quote-card" id="f1-quote-inner">
           <div class="sheen-overlay" id="f1-quote-sheen"></div>
@@ -333,7 +369,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Beat 4 Half-Pitch Tactical Fit Card (16.5s - 23.0s) -->
       <div class="f1-pitch-pos" id="f1-beat4-wrap" style="opacity:0;">
         <div class="liquid-glass f1-pitch-card" id="f1-pitch-inner">
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;text-transform:uppercase;">{tactical_role}</div>
@@ -352,14 +387,11 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
             <rect id="pitch-outline" x="30" y="20" width="660" height="340" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3" stroke-dasharray="2000" stroke-dashoffset="2000"/>
             <rect x="190" y="20" width="340" height="125" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.5"/>
             <circle cx="360" cy="360" r="80" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5"/>
-            <!-- Opponent CB markers -->
             <circle cx="305" cy="95" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
             <circle cx="435" cy="112" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
-            <!-- 3 animated tactical lines with arrowheads -->
             <path id="pitch-decoy" d="M 255 295 Q 215 210 175 130" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-emerald)" opacity="0"/>
             <path id="pitch-pass" d="M 575 275 Q 480 205 376 122" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-gold)" opacity="0"/>
             <path id="pitch-arc" d="M 160 280 Q 300 190 352 118" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" marker-end="url(#arrow-cyan)"/>
-            <!-- Compact high-contrast role pills (#9, RW, LW) -->
             <g id="pitch-lbl-lw" opacity="0">
               <rect x="232" y="298" width="46" height="26" rx="13" fill="#0F172A" stroke="#34D399" stroke-width="2"/>
               <text x="255" y="316" fill="#34D399" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">LW</text>
@@ -396,7 +428,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Beat 5 Verdict Pill (23.0s - 28.0s) -->
       <div class="f1-verdict-pos" id="f1-beat5-wrap" style="opacity:0;">
         <div class="liquid-glass f1-verdict-card" id="f1-verdict-inner">
           <div class="sheen-overlay" id="f1-verdict-sheen"></div>
@@ -408,9 +439,8 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Kinetic Caption Strip (50ms - 23,000ms) -->
-      <div class="f1-caption-pos" id="f1-caption-wrap">
-        <div class="f1-caption-pill" id="f1-caption-text"></div>
+      <div class="caption-pos" id="f1-caption-wrap">
+        <div class="caption-pill" id="f1-caption-text"></div>
       </div>
     </div>
   </div>
@@ -421,14 +451,11 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     const CERTAINTY_PCT = {min(100, max(25, (certainty_stage + 1) * 25))};
 
     const tl = gsap.timeline({{ paused: true }});
-
-    // Beat 1: 0.000s - 2.000s
     tl.fromTo("#f1-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
     tl.fromTo("#f1-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
     tl.fromTo("#z3-hero", {{ scale: 1.04 }}, {{ scale: 1.07, duration: 2.0, ease: "none" }}, 0.0);
     tl.fromTo("#f1-beat1-hook", {{ scale: 0.98, opacity: 1 }}, {{ scale: 1.00, duration: 0.200, ease: "power2.out" }}, 0.0);
 
-    // Beat 2: 2.000s - 8.500s
     tl.to("#f1-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 1.833);
     tl.to("#z3-hero", {{ y: -50, scale: 0.92, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.0);
     tl.set("#f1-beat2-wrap", {{ opacity: 1 }}, 2.0);
@@ -437,14 +464,12 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.fromTo("#f1-tile-1", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.250);
     tl.fromTo("#f1-tile-2", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.333);
 
-    // Beat 3: 8.500s - 16.500s
     tl.to("#f1-beat2-wrap", {{ x: -40, opacity: 0, duration: 0.167 }}, 8.333);
     tl.set("#f1-beat3-wrap", {{ opacity: 1 }}, 8.5);
     tl.fromTo("#f1-quote-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.488, ease: lotusSpringEase("SPRING_CARD_CRIT") }}, 8.5);
     tl.to("#f1-certainty-bar", {{ width: CERTAINTY_PCT + "%", duration: 0.917, ease: "power2.out" }}, 8.833);
     tl.fromTo("#f1-quote-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 10.5);
 
-    // Beat 4: 16.500s - 23.000s
     tl.to("#f1-beat3-wrap", {{ opacity: 0, y: -20, duration: 0.150 }}, 16.350);
     tl.set("#f1-beat4-wrap", {{ opacity: 1 }}, 16.5);
     tl.fromTo("#f1-pitch-inner", {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 16.5);
@@ -458,7 +483,6 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.to("#f1-bar-a", {{ width: "92%", duration: 1.0, ease: "power2.out" }}, 18.0);
     tl.to("#f1-bar-b", {{ width: "70%", duration: 1.0, ease: "power2.out" }}, 18.0);
 
-    // Beat 5: 23.000s - 28.000s
     tl.to(["#f1-beat4-wrap", "#f1-caption-wrap"], {{ opacity: 0, duration: 0.18 }}, 22.820);
     tl.to("#z3-hero", {{ y: 0, scale: 1.04, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 23.0);
     tl.set("#f1-beat5-wrap", {{ opacity: 1 }}, 23.0);
@@ -467,26 +491,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.to("#f1-chip-right", {{ opacity: 1, duration: 0.22 }}, 23.433);
     tl.fromTo("#f1-verdict-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 23.450);
 
-    // Deterministic word-synced kinetic caption renderer keyed to tl.time()
-    const capEl = document.getElementById("f1-caption-text");
-    tl.eventCallback("onUpdate", function() {{
-      const cur = tl.time();
-      if (!WORDS.length || cur < 0.05 || cur >= 23.0) {{
-        capEl.innerHTML = "";
-        return;
-      }}
-      let activeIdx = -1;
-      for (let i = 0; i < WORDS.length; i++) {{
-        if (cur >= WORDS[i].s && cur <= WORDS[i].e + 0.12) {{ activeIdx = i; }}
-      }}
-      if (activeIdx < 0) return;
-      const winStart = Math.floor(activeIdx / 4) * 4;
-      const slice = WORDS.slice(winStart, winStart + 4);
-      capEl.innerHTML = slice.map((item, k) => {{
-        const isAct = (winStart + k) === activeIdx;
-        return isAct ? `<span class="f1-caption-active">${{item.w}}</span>` : item.w;
-      }}).join(" ");
-    }});
+{_caption_callback_js(23.0, "f1-caption-text")}
 
     window.__timelines = window.__timelines || {{}};
     window.__timelines["lotus_main"] = tl;
@@ -543,13 +548,11 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
     <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
 
-    <!-- Raised solo portrait box (y=368..798) cleanly framed between header pill and quote plate -->
     <div class="z3-cutout-wrap" id="z3-portrait" style="left:190px;top:368px;width:700px;height:430px;">
       <img class="z3-cutout-img" src="{portrait_url}" alt="" />
     </div>
 
     <div class="z4-layer">
-      <!-- Presser Header (120, 292, 768x64) with integrated LOTUS XI -->
       <div class="f2-header-pos">
         <div class="liquid-glass f2-header-card">
           <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:30px;letter-spacing:0.03em;text-transform:uppercase;color:#FFFFFF;">{header_title}</span>
@@ -557,7 +560,6 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
-      <!-- Main Quote Glass Plate (120, 760, 768x480, pad=24 -> 720x432 inner) -->
       <div class="f2-plate-pos">
         <div class="liquid-glass f2-plate-card" id="f2-plate-inner">
           <div class="sheen-overlay" id="f2-sheen"></div>
@@ -590,21 +592,13 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
   <script>
 {springs_js}
     const tl = gsap.timeline({{ paused: true }});
-
-    // Portrait subtle Z3 parallax push + invisible loop ease-back
     tl.fromTo("#z3-portrait", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 8.600, ease: "none" }}, 0.0);
     tl.to("#z3-portrait", {{ scale: 1.00, duration: 0.400, ease: "power2.inOut" }}, 8.600);
-
-    // Beat 2: Clause 1 luminance sweep + subtle 1.5deg specular tilt (1.52px shift <= 6px)
     tl.to("#f2-clause-1", {{ opacity: 1.0, duration: 2.800, ease: "power1.inOut" }}, 1.500);
     tl.to("#f2-plate-inner", {{ rotationX: 1.5, duration: 2.500, ease: "sine.inOut" }}, 1.500);
-
-    // Beat 3: Clause 2 punchline snaps #FACC15 + SPRING_SCORE_POP + 135deg sheen sweep
     tl.to("#f2-clause-2", {{ opacity: 1.0, color: "#FACC15", scale: 1.03, duration: 0.397, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 4.583);
     tl.to("#f2-clause-2", {{ scale: 1.00, duration: 0.220, ease: "power2.out" }}, 4.980);
     tl.fromTo("#f2-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 4.667);
-
-    // Beat 4: Reaction footer chip slides in + clean loop reset (8.6s - 9.0s)
     tl.fromTo("#f2-footer-chip", {{ y: 12, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.320, ease: lotusSpringEase("SPRING_SNAPPY") }}, 7.500);
     tl.to("#f2-footer-chip", {{ opacity: 0, duration: 0.400 }}, 8.600);
     tl.to(["#f2-clause-1", "#f2-clause-2"], {{ opacity: 0.35, color: "#FFFFFF", duration: 0.400 }}, 8.600);
@@ -618,16 +612,750 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
 """
 
 
+def _compile_format3_html(manifest: TimelineManifest) -> str:
+    """Format 3: Broadcast AR Tactical Lens (34,000ms, 3D perspective pitch slab, voiced)."""
+    p = manifest.payload
+    bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    header_pill = html.escape(str(p.get("status_pill", "TACTICS")))
+    header_title = html.escape(str(p.get("header_title", "BARCA AR TACTICAL LENS")))
+    hook_headline = html.escape(str(p.get("hook_headline", "HOW YAMAL BREAKS LOW BLOCKS")))
+    pitch_subtitle = html.escape(str(p.get("pitch_subtitle", "3D HALF-SPACE OVERLOAD • 4-2-3-1")))
+    callout_text = html.escape(str(p.get("tactical_callout", "Decoy overlap drags the left-back wide, opening a 14m diagonal pocket.")))
+    metrics = p.get("telemetry_metrics", [
+        {"label": "PROGRESSIVE CARRIES", "val": "9.4 / 90", "pct": 92},
+        {"label": "SHOT-CREATING ACTIONS", "val": "6.8 / 90", "pct": 85},
+        {"label": "HALF-SPACE PASS ACC", "val": "88.4%", "pct": 88},
+    ])[:3]
+    verdict_q = html.escape(str(p.get("verdict_question", "MOST DANGEROUS RW IN EUROPE?")))
+    chip_left = html.escape(str(p.get("verdict_left", "TOP 1 NOW")))
+    chip_right = html.escape(str(p.get("verdict_right", "WAIT FOR UCL")))
+
+    metric_rows = []
+    for idx, m in enumerate(metrics):
+        lbl = html.escape(str(m.get("label", "")))
+        val = html.escape(str(m.get("val", "")))
+        pct = max(15, min(100, int(m.get("pct", 75))))
+        color = ["#34D399", "#67E8F9", "#FACC15"][idx % 3]
+        metric_rows.append(
+            f"""          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;font-size:24px;font-weight:700;">
+              <span style="color:#F1F5F9;">{lbl}</span>
+              <span class="tabular" style="color:{color};">{val}</span>
+            </div>
+            <div style="height:16px;background:rgba(255,255,255,0.14);border-radius:999px;overflow:hidden;">
+              <div id="f3-mbar-{idx}" data-pct="{pct}" style="width:0%;height:100%;background:{color};border-radius:999px;"></div>
+            </div>
+          </div>"""
+        )
+    metrics_html = "\n".join(metric_rows)
+
+    words_json = json.dumps(
+        [{"w": wt.word, "s": ms_to_sec(wt.start_ms), "e": ms_to_sec(wt.end_ms)} for wt in manifest.word_timings],
+        ensure_ascii=False,
+    )
+    springs_js = export_springs_js_snippet()
+    svg_defs = _build_svg_lens_defs(manifest)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{html.escape(manifest.title)}</title>
+  <script src="assets/gsap.min.js"></script>
+  <style>
+{_shared_css()}
+    .f3-header-pos {{ position:absolute; left:64px; top:292px; width:952px; height:80px; }}
+    .f3-header-card {{
+      width:100%; height:100%; border-radius:40px; padding:10px 24px;
+      display:flex; align-items:center; justify-content:space-between; gap:16px;
+      backdrop-filter: url(#lens-952x80-r40) blur(8px) saturate(180%) brightness(1.1);
+    }}
+    .f3-hook-pos {{ position:absolute; left:120px; top:860px; width:768px; height:160px; display:flex; align-items:center; justify-content:center; text-align:center; }}
+    .f3-hook-text {{
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:54px;
+      line-height:1.08; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
+      text-shadow:0 4px 20px rgba(0,0,0,0.65);
+    }}
+    .f3-slab-pos {{ position:absolute; left:176px; top:430px; width:655px; height:520px; perspective:900px; }}
+    .f3-slab-card {{
+      width:100%; height:100%; border-radius:32px; padding:20px;
+      backdrop-filter: url(#lens-768x480-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+      transform-origin: center center;
+    }}
+    .f3-telemetry-pos {{ position:absolute; left:120px; top:500px; width:768px; height:610px; }}
+    .f3-telemetry-card {{
+      width:100%; height:100%; border-radius:32px; padding:28px;
+      backdrop-filter: url(#lens-768x610-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+    }}
+    .f3-verdict-pos {{ position:absolute; left:120px; top:880px; width:768px; height:240px; }}
+    .f3-verdict-card {{
+      width:100%; height:100%; border-radius:32px; padding:20px;
+      backdrop-filter: url(#lens-768x240-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between; align-items:center;
+    }}
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+{svg_defs}
+    </defs>
+  </svg>
+
+  <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
+    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+    <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
+
+    <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
+      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+    </div>
+
+    <div class="z4-layer">
+      <div class="f3-header-pos">
+        <div class="liquid-glass f3-header-card" id="f3-header-inner">
+          <div class="sheen-overlay" id="f3-header-sheen"></div>
+          <span class="status-pill-crimson">{header_pill}</span>
+          <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:34px;text-transform:uppercase;color:#FFFFFF;flex:1;text-align:center;">{header_title}</span>
+          <span class="lotus-brand-mark">LOTUS XI</span>
+        </div>
+      </div>
+
+      <div class="f3-hook-pos" id="f3-beat1-hook">
+        <div class="f3-hook-text">{hook_headline}</div>
+      </div>
+
+      <!-- Beat 2: 3D Perspective Pitch Slab (655x520 rotated 28deg inside perspective 900px) -->
+      <div class="f3-slab-pos" id="f3-beat2-wrap" style="opacity:0;">
+        <div class="liquid-glass f3-slab-card" id="f3-slab-inner">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:30px;font-weight:800;color:#67E8F9;letter-spacing:0.05em;">{pitch_subtitle}</span>
+            <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
+          </div>
+          <svg viewBox="0 0 615 410" width="615" height="410" style="border-radius:20px;background:rgba(10,16,28,0.88);border:1px solid rgba(255,255,255,0.16);">
+            <defs>
+              <marker id="f3-arr-c" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/></marker>
+              <marker id="f3-arr-e" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/></marker>
+              <marker id="f3-arr-g" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/></marker>
+            </defs>
+            <rect x="25" y="20" width="565" height="370" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3"/>
+            <rect x="165" y="20" width="285" height="118" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.5"/>
+            <rect id="f3-zone-box" x="345" y="138" width="145" height="125" rx="14" fill="rgba(250,204,21,0.14)" stroke="#FACC15" stroke-width="2.5" stroke-dasharray="8 6" opacity="0"/>
+            <circle cx="295" cy="95" r="9" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+            <circle cx="405" cy="108" r="9" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+            <path id="f3-run-1" d="M 520 330 Q 540 245 505 165" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-e)" opacity="0"/>
+            <path id="f3-run-2" d="M 465 315 Q 430 240 412 185" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="280" stroke-dashoffset="280" marker-end="url(#f3-arr-c)"/>
+            <path id="f3-pass-3" d="M 185 280 Q 295 215 400 180" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-g)" opacity="0"/>
+            <circle id="f3-radar" cx="410" cy="180" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="3" opacity="0"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Beat 3: Tactical Telemetry & Callout -->
+      <div class="f3-telemetry-pos" id="f3-beat3-wrap" style="opacity:0;">
+        <div class="liquid-glass f3-telemetry-card" id="f3-telemetry-inner">
+          <div class="sheen-overlay" id="f3-telemetry-sheen"></div>
+          <div style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;">AR TACTICAL TELEMETRY</div>
+          <div style="font-size:34px;line-height:1.28;font-weight:700;color:#FFFFFF;">{callout_text}</div>
+          <div style="display:flex;flex-direction:column;gap:22px;">
+{metrics_html}
+          </div>
+        </div>
+      </div>
+
+      <!-- Beat 4: Verdict -->
+      <div class="f3-verdict-pos" id="f3-beat4-wrap" style="opacity:0;">
+        <div class="liquid-glass f3-verdict-card" id="f3-verdict-inner">
+          <div class="sheen-overlay" id="f3-verdict-sheen"></div>
+          <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:48px;font-weight:800;text-transform:uppercase;color:#FFFFFF;">{verdict_q}</div>
+          <div style="display:flex;gap:20px;width:100%;justify-content:center;">
+            <div id="f3-chip-l" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#DC2626;color:#FFFFFF;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0;">{chip_left}</div>
+            <div id="f3-chip-r" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(52,211,153,0.45);color:#34D399;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0;">{chip_right}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="caption-pos" id="f3-caption-wrap">
+        <div class="caption-pill" id="f3-caption-text"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+{springs_js}
+    const WORDS = {words_json};
+    const tl = gsap.timeline({{ paused: true }});
+
+    tl.fromTo("#f3-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
+    tl.fromTo("#f3-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
+    tl.fromTo("#z3-hero", {{ scale: 1.03 }}, {{ scale: 1.07, duration: 2.5, ease: "none" }}, 0.0);
+
+    // Beat 2: 3D Slab (2.5s - 18.0s)
+    tl.to("#f3-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 2.333);
+    tl.to("#z3-hero", {{ opacity: 0.35, scale: 0.94, duration: 0.443 }}, 2.500);
+    tl.set("#f3-beat2-wrap", {{ opacity: 1 }}, 2.500);
+    tl.fromTo("#f3-slab-inner", {{ y: 36, rotationX: 18 }}, {{ y: 0, rotationX: 28, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.500);
+    tl.to("#f3-zone-box", {{ opacity: 1, duration: 0.400 }}, 4.000);
+    tl.to("#f3-run-1", {{ opacity: 0.95, duration: 0.500 }}, 5.200);
+    tl.to("#f3-run-2", {{ strokeDashoffset: 0, duration: 0.700, ease: "power2.out" }}, 7.500);
+    tl.to("#f3-pass-3", {{ opacity: 0.95, duration: 0.550 }}, 9.500);
+    tl.fromTo("#f3-radar", {{ opacity: 0.95, attr: {{ r: 12 }} }}, {{ opacity: 0, attr: {{ r: 44 }}, duration: 0.750 }}, 10.100);
+
+    // Beat 3: Telemetry (18.0s - 29.0s)
+    tl.to("#f3-beat2-wrap", {{ opacity: 0, y: -20, duration: 0.167 }}, 17.833);
+    tl.set("#f3-beat3-wrap", {{ opacity: 1 }}, 18.000);
+    tl.fromTo("#f3-telemetry-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.488, ease: lotusSpringEase("SPRING_CARD_CRIT") }}, 18.000);
+    tl.fromTo("#f3-telemetry-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 19.200);
+    document.querySelectorAll("[id^='f3-mbar-']").forEach((el, idx) => {{
+      tl.to(el, {{ width: (el.dataset.pct || 80) + "%", duration: 0.85, ease: "power2.out" }}, 19.0 + idx * 0.25);
+    }});
+
+    // Beat 4: Verdict (29.0s - 34.0s)
+    tl.to(["#f3-beat3-wrap", "#f3-caption-wrap"], {{ opacity: 0, duration: 0.180 }}, 28.820);
+    tl.to("#z3-hero", {{ opacity: 1.0, scale: 1.04, duration: 0.443 }}, 29.000);
+    tl.set("#f3-beat4-wrap", {{ opacity: 1 }}, 29.000);
+    tl.fromTo("#f3-verdict-inner", {{ y: 32, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.391, ease: lotusSpringEase("SPRING_DRAWER") }}, 29.000);
+    tl.to("#f3-chip-l", {{ opacity: 1, duration: 0.22 }}, 29.333);
+    tl.to("#f3-chip-r", {{ opacity: 1, duration: 0.22 }}, 29.433);
+    tl.fromTo("#f3-verdict-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 29.450);
+
+{_caption_callback_js(29.0, "f3-caption-text")}
+
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["lotus_main"] = tl;
+  </script>
+</body>
+</html>
+"""
+
+
+def _compile_format4_html(manifest: TimelineManifest) -> str:
+    """Format 4: Matchday 24H Glass Ticker (32,000ms, live standings ladder + fixture spotlight, voiced)."""
+    p = manifest.payload
+    bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    header_pill = html.escape(str(p.get("status_pill", "MATCHDAY")))
+    header_title = html.escape(str(p.get("header_title", "UCL TOP-8 RACE")))
+    hook_headline = html.escape(str(p.get("hook_headline", "ONE POINT SEPARATES THE TOP 4")))
+    rows = p.get("standings_rows", [
+        {"pos": "1", "club": "LIVERPOOL", "pts": "18", "gd": "+11", "delta": "▲"},
+        {"pos": "2", "club": "BARCELONA", "pts": "16", "gd": "+14", "delta": "▲"},
+        {"pos": "3", "club": "ARSENAL", "pts": "15", "gd": "+9", "delta": "•"},
+        {"pos": "4", "club": "INTER", "pts": "15", "gd": "+7", "delta": "▼"},
+        {"pos": "5", "club": "BAYERN", "pts": "13", "gd": "+8", "delta": "▲"},
+    ])[:5]
+    spot_title = html.escape(str(p.get("spotlight_title", "NEXT UP: DECISIVE CLASH")))
+    spot_fixture = html.escape(str(p.get("spotlight_fixture", "BARCELONA vs BAYERN")))
+    spot_note = html.escape(str(p.get("spotlight_note", "Winner locks Top-2 seeding with 2 matchdays remaining.")))
+    verdict_q = html.escape(str(p.get("verdict_question", "WHO FINISHES #1 IN LEAGUE PHASE?")))
+    chip_left = html.escape(str(p.get("verdict_left", "BARCELONA")))
+    chip_right = html.escape(str(p.get("verdict_right", "LIVERPOOL")))
+
+    row_html_parts = []
+    for idx, r in enumerate(rows):
+        pos = html.escape(str(r.get("pos", idx + 1)))
+        club = html.escape(str(r.get("club", "")))
+        pts = html.escape(str(r.get("pts", "")))
+        gd = html.escape(str(r.get("gd", "")))
+        delta = html.escape(str(r.get("delta", "•")))
+        d_col = "#34D399" if "▲" in delta else ("#EF4444" if "▼" in delta else "#67E8F9")
+        row_html_parts.append(
+            f"""          <div id="f4-row-{idx}" style="display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-radius:20px;background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.14);opacity:0;">
+            <div style="display:flex;align-items:center;gap:18px;">
+              <span class="tabular" style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;color:#FACC15;width:34px;">{pos}</span>
+              <span style="font-size:28px;font-weight:800;color:#FFFFFF;letter-spacing:0.02em;">{club}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:22px;">
+              <span class="tabular" style="font-size:24px;font-weight:700;color:#94A3B8;">GD {gd}</span>
+              <span class="tabular" style="font-size:32px;font-weight:800;color:#67E8F9;">{pts} PTS</span>
+              <span style="font-size:24px;font-weight:800;color:{d_col};">{delta}</span>
+            </div>
+          </div>"""
+        )
+    rows_html = "\n".join(row_html_parts)
+
+    words_json = json.dumps(
+        [{"w": wt.word, "s": ms_to_sec(wt.start_ms), "e": ms_to_sec(wt.end_ms)} for wt in manifest.word_timings],
+        ensure_ascii=False,
+    )
+    springs_js = export_springs_js_snippet()
+    svg_defs = _build_svg_lens_defs(manifest)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{html.escape(manifest.title)}</title>
+  <script src="assets/gsap.min.js"></script>
+  <style>
+{_shared_css()}
+    .f4-header-pos {{ position:absolute; left:64px; top:292px; width:952px; height:80px; }}
+    .f4-header-card {{
+      width:100%; height:100%; border-radius:40px; padding:10px 24px;
+      display:flex; align-items:center; justify-content:space-between; gap:16px;
+      backdrop-filter: url(#lens-952x80-r40) blur(8px) saturate(180%) brightness(1.1);
+    }}
+    .f4-hook-pos {{ position:absolute; left:120px; top:870px; width:768px; height:140px; display:flex; align-items:center; justify-content:center; text-align:center; }}
+    .f4-hook-text {{
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:54px;
+      line-height:1.08; text-transform:uppercase; color:#FFFFFF; text-shadow:0 4px 20px rgba(0,0,0,0.65);
+    }}
+    .f4-ladder-pos {{ position:absolute; left:120px; top:430px; width:768px; height:690px; }}
+    .f4-ladder-card {{
+      width:100%; height:100%; border-radius:32px; padding:24px;
+      backdrop-filter: url(#lens-768x690-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+    }}
+    .f4-spot-pos {{ position:absolute; left:120px; top:500px; width:768px; height:610px; }}
+    .f4-spot-card {{
+      width:100%; height:100%; border-radius:32px; padding:28px;
+      backdrop-filter: url(#lens-768x610-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+    }}
+    .f4-verdict-pos {{ position:absolute; left:120px; top:880px; width:768px; height:240px; }}
+    .f4-verdict-card {{
+      width:100%; height:100%; border-radius:32px; padding:20px;
+      backdrop-filter: url(#lens-768x240-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between; align-items:center;
+    }}
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+{svg_defs}
+    </defs>
+  </svg>
+
+  <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
+    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+    <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
+
+    <div class="z3-cutout-wrap" id="z3-hero" style="left:160px;top:350px;width:760px;height:760px;">
+      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+    </div>
+
+    <div class="z4-layer">
+      <div class="f4-header-pos">
+        <div class="liquid-glass f4-header-card" id="f4-header-inner">
+          <div class="sheen-overlay" id="f4-header-sheen"></div>
+          <span class="status-pill-crimson">{header_pill}</span>
+          <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:34px;text-transform:uppercase;color:#FFFFFF;flex:1;text-align:center;">{header_title}</span>
+          <span class="lotus-brand-mark">LOTUS XI</span>
+        </div>
+      </div>
+
+      <div class="f4-hook-pos" id="f4-beat1-hook">
+        <div class="f4-hook-text">{hook_headline}</div>
+      </div>
+
+      <!-- Beat 2: Standings Ladder -->
+      <div class="f4-ladder-pos" id="f4-beat2-wrap" style="opacity:0;">
+        <div class="liquid-glass f4-ladder-card" id="f4-ladder-inner">
+          <div class="sheen-overlay" id="f4-ladder-sheen"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;">LIVE STANDINGS LADDER</span>
+            <span style="font-size:18px;font-weight:700;color:#34D399;">TOP 8 AUTOMATIC</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+{rows_html}
+          </div>
+        </div>
+      </div>
+
+      <!-- Beat 3: Fixture Spotlight -->
+      <div class="f4-spot-pos" id="f4-beat3-wrap" style="opacity:0;">
+        <div class="liquid-glass f4-spot-card" id="f4-spot-inner">
+          <div class="sheen-overlay" id="f4-spot-sheen"></div>
+          <div style="font-size:22px;font-weight:700;letter-spacing:0.1em;color:#FACC15;text-transform:uppercase;">{spot_title}</div>
+          <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:66px;line-height:1.05;font-weight:800;color:#FFFFFF;text-transform:uppercase;">{spot_fixture}</div>
+          <div style="font-size:32px;line-height:1.3;font-weight:600;color:#F1F5F9;">{spot_note}</div>
+          <div style="display:flex;gap:14px;">
+            <span style="padding:10px 22px;border-radius:14px;background:rgba(52,211,153,0.18);border:1px solid #34D399;color:#34D399;font-weight:800;font-size:22px;">HIGH STAKES</span>
+            <span style="padding:10px 22px;border-radius:14px;background:rgba(103,232,249,0.18);border:1px solid #67E8F9;color:#67E8F9;font-weight:800;font-size:22px;">6-POINTER</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Beat 4: Verdict -->
+      <div class="f4-verdict-pos" id="f4-beat4-wrap" style="opacity:0;">
+        <div class="liquid-glass f4-verdict-card" id="f4-verdict-inner">
+          <div class="sheen-overlay" id="f4-verdict-sheen"></div>
+          <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:48px;font-weight:800;text-transform:uppercase;color:#FFFFFF;">{verdict_q}</div>
+          <div style="display:flex;gap:20px;width:100%;justify-content:center;">
+            <div id="f4-chip-l" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#DC2626;color:#FFFFFF;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0;">{chip_left}</div>
+            <div id="f4-chip-r" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(52,211,153,0.45);color:#34D399;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0;">{chip_right}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="caption-pos" id="f4-caption-wrap">
+        <div class="caption-pill" id="f4-caption-text"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+{springs_js}
+    const WORDS = {words_json};
+    const tl = gsap.timeline({{ paused: true }});
+
+    tl.fromTo("#f4-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
+    tl.fromTo("#f4-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
+    tl.fromTo("#z3-hero", {{ scale: 1.03 }}, {{ scale: 1.06, duration: 2.0, ease: "none" }}, 0.0);
+
+    // Beat 2: Ladder (2.0s - 18.0s)
+    tl.to("#f4-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 1.833);
+    tl.to("#z3-hero", {{ opacity: 0.30, scale: 0.94, duration: 0.443 }}, 2.000);
+    tl.set("#f4-beat2-wrap", {{ opacity: 1 }}, 2.000);
+    tl.fromTo("#f4-ladder-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.000);
+    for (let r = 0; r < 5; r++) {{
+      tl.fromTo(`#f4-row-${{r}}`, {{ opacity: 0, x: -18 }}, {{ opacity: 1, x: 0, duration: 0.28, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.35 + r * 0.22);
+    }}
+    tl.fromTo("#f4-ladder-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 6.500);
+
+    // Beat 3: Spotlight (18.0s - 27.0s)
+    tl.to("#f4-beat2-wrap", {{ opacity: 0, y: -20, duration: 0.167 }}, 17.833);
+    tl.set("#f4-beat3-wrap", {{ opacity: 1 }}, 18.000);
+    tl.fromTo("#f4-spot-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.488, ease: lotusSpringEase("SPRING_CARD_CRIT") }}, 18.000);
+    tl.fromTo("#f4-spot-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 19.200);
+
+    // Beat 4: Verdict (27.0s - 32.0s)
+    tl.to(["#f4-beat3-wrap", "#f4-caption-wrap"], {{ opacity: 0, duration: 0.180 }}, 26.820);
+    tl.to("#z3-hero", {{ opacity: 1.0, scale: 1.04, duration: 0.443 }}, 27.000);
+    tl.set("#f4-beat4-wrap", {{ opacity: 1 }}, 27.000);
+    tl.fromTo("#f4-verdict-inner", {{ y: 32, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.391, ease: lotusSpringEase("SPRING_DRAWER") }}, 27.000);
+    tl.to("#f4-chip-l", {{ opacity: 1, duration: 0.22 }}, 27.333);
+    tl.to("#f4-chip-r", {{ opacity: 1, duration: 0.22 }}, 27.433);
+    tl.fromTo("#f4-verdict-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 27.450);
+
+{_caption_callback_js(27.0, "f4-caption-text")}
+
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["lotus_main"] = tl;
+  </script>
+</body>
+</html>
+"""
+
+
+def _compile_format5_html(manifest: TimelineManifest) -> str:
+    """Format 5: Split-Glass Versus (12,000ms, seamless loop, Center Spine + VS Medallion)."""
+    p = manifest.payload
+    bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    header_title = html.escape(str(p.get("header_title", "HEAD-TO-HEAD VERSUS • 2026/27")))
+    left_name = html.escape(str(p.get("left_name", "LAMINE YAMAL")))
+    right_name = html.escape(str(p.get("right_name", "VINICIUS JR")))
+    left_club = html.escape(str(p.get("left_club", "BAR")))
+    right_club = html.escape(str(p.get("right_club", "RMA")))
+    stats = p.get("versus_stats", [
+        {"label": "GOALS + ASSISTS", "left": "24", "right": "22", "lpct": 54},
+        {"label": "KEY PASSES / 90", "left": "3.4", "right": "2.7", "lpct": 58},
+        {"label": "DRIBBLE SUCCESS", "left": "64%", "right": "55%", "lpct": 56},
+    ])[:3]
+    verdict_q = html.escape(str(p.get("verdict_question", "WHO IS BETTER RIGHT NOW?")))
+    chip_left = html.escape(str(p.get("verdict_left", "YAMAL")))
+    chip_right = html.escape(str(p.get("verdict_right", "VINI JR")))
+
+    stat_rows = []
+    for idx, st in enumerate(stats):
+        lbl = html.escape(str(st.get("label", "")))
+        lv = html.escape(str(st.get("left", "")))
+        rv = html.escape(str(st.get("right", "")))
+        lpct = max(20, min(80, int(st.get("lpct", 50))))
+        stat_rows.append(
+            f"""          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:20px;font-weight:700;">
+              <span class="tabular" style="font-size:32px;font-weight:800;color:#67E8F9;">{lv}</span>
+              <span style="color:#F1F5F9;letter-spacing:0.06em;">{lbl}</span>
+              <span class="tabular" style="font-size:32px;font-weight:800;color:#FACC15;">{rv}</span>
+            </div>
+            <div style="display:flex;height:14px;border-radius:999px;overflow:hidden;background:rgba(255,255,255,0.14);">
+              <div id="f5-lbar-{idx}" data-pct="{lpct}" style="width:50%;height:100%;background:#67E8F9;"></div>
+              <div id="f5-rbar-{idx}" data-pct="{100 - lpct}" style="width:50%;height:100%;background:#FACC15;"></div>
+            </div>
+          </div>"""
+        )
+    stats_html = "\n".join(stat_rows)
+
+    springs_js = export_springs_js_snippet()
+    svg_defs = _build_svg_lens_defs(manifest)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{html.escape(manifest.title)}</title>
+  <script src="assets/gsap.min.js"></script>
+  <style>
+{_shared_css()}
+    .f5-header-pos {{ position:absolute; left:120px; top:292px; width:768px; height:64px; }}
+    .f5-header-card {{
+      width:100%; height:100%; border-radius:32px; padding:8px 24px;
+      display:flex; align-items:center; justify-content:space-between;
+      backdrop-filter: url(#lens-768x64-r32) blur(8px) saturate(180%) brightness(1.1);
+    }}
+    .f5-spine-pos {{ position:absolute; left:120px; top:460px; width:768px; height:480px; perspective:1000px; }}
+    .f5-spine-card {{
+      width:100%; height:100%; border-radius:32px; padding:32px 26px 24px;
+      backdrop-filter: url(#lens-768x480-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+    }}
+    .f5-vs-pos {{ position:absolute; left:456px; top:412px; width:96px; height:96px; }}
+    .f5-vs-card {{
+      width:100%; height:100%; border-radius:48px;
+      background:rgba(220,38,38,0.92); border:2px solid rgba(255,255,255,0.55);
+      backdrop-filter: url(#lens-96x96-r48) blur(8px);
+      display:flex; align-items:center; justify-content:center;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-size:38px; font-weight:800; color:#FFFFFF;
+      box-shadow:0 10px 28px rgba(0,0,0,0.45);
+    }}
+    .f5-verdict-pos {{ position:absolute; left:120px; top:970px; width:768px; height:260px; }}
+    .f5-verdict-card {{
+      width:100%; height:100%; border-radius:28px; padding:20px;
+      backdrop-filter: url(#lens-768x260-r28) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between; align-items:center;
+    }}
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+{svg_defs}
+    </defs>
+  </svg>
+
+  <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
+    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+    <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
+
+    <div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:460px;">
+      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+    </div>
+
+    <div class="z4-layer">
+      <div class="f5-header-pos">
+        <div class="liquid-glass f5-header-card">
+          <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:30px;letter-spacing:0.03em;text-transform:uppercase;color:#FFFFFF;">{header_title}</span>
+          <span class="lotus-brand-mark">LOTUS XI</span>
+        </div>
+      </div>
+
+      <div class="f5-spine-pos">
+        <div class="liquid-glass f5-spine-card" id="f5-spine-inner">
+          <div class="sheen-overlay" id="f5-sheen"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,0.16);padding-bottom:14px;">
+            <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+              <span class="club-badge">{left_club}</span>
+              <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;color:#FFFFFF;">{left_name}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+              <span class="club-badge" style="color:#FACC15;">{right_club}</span>
+              <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;color:#FFFFFF;">{right_name}</span>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:18px;">
+{stats_html}
+          </div>
+        </div>
+      </div>
+
+      <div class="f5-vs-pos" id="f5-vs-badge">
+        <div class="f5-vs-card">VS</div>
+      </div>
+
+      <div class="f5-verdict-pos">
+        <div class="liquid-glass f5-verdict-card" id="f5-verdict-inner">
+          <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:48px;font-weight:800;text-transform:uppercase;color:#FFFFFF;">{verdict_q}</div>
+          <div style="display:flex;gap:20px;width:100%;justify-content:center;">
+            <div id="f5-chip-l" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(103,232,249,0.55);color:#67E8F9;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0.4;">{chip_left}</div>
+            <div id="f5-chip-r" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(250,204,21,0.55);color:#FACC15;font-family:'Barlow Condensed','Inter',sans-serif;font-size:34px;font-weight:800;opacity:0.4;">{chip_right}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+{springs_js}
+    const tl = gsap.timeline({{ paused: true }});
+    tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 11.4, ease: "none" }}, 0.0);
+    tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 11.4);
+    tl.fromTo("#f5-vs-badge", {{ scale: 0.90 }}, {{ scale: 1.06, duration: 0.40, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.10);
+    tl.to("#f5-vs-badge", {{ scale: 1.00, duration: 0.30 }}, 0.50);
+    tl.to("#f5-spine-inner", {{ rotationX: 1.5, duration: 4.5, ease: "sine.inOut" }}, 1.0);
+    document.querySelectorAll("[id^='f5-lbar-']").forEach((el, idx) => {{
+      const rEl = document.getElementById(`f5-rbar-${{idx}}`);
+      tl.to(el, {{ width: (el.dataset.pct || 55) + "%", duration: 0.85, ease: "power2.out" }}, 1.5 + idx * 1.3);
+      tl.to(rEl, {{ width: (rEl.dataset.pct || 45) + "%", duration: 0.85, ease: "power2.out" }}, 1.5 + idx * 1.3);
+    }});
+    tl.fromTo("#f5-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 6.0);
+    tl.to(["#f5-chip-l", "#f5-chip-r"], {{ opacity: 1.0, duration: 0.40, ease: lotusSpringEase("SPRING_SNAPPY") }}, 6.2);
+
+    // Seamless loop reset (11.4s -> 12.0s)
+    tl.to("#f5-spine-inner", {{ rotationX: 0.0, duration: 0.60 }}, 11.4);
+    tl.to(["#f5-chip-l", "#f5-chip-r"], {{ opacity: 0.4, duration: 0.60 }}, 11.4);
+    document.querySelectorAll("[id^='f5-lbar-'], [id^='f5-rbar-']").forEach((el) => {{
+      tl.to(el, {{ width: "50%", duration: 0.60 }}, 11.4);
+    }});
+
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["lotus_main"] = tl;
+  </script>
+</body>
+</html>
+"""
+
+
+def _compile_format6_html(manifest: TimelineManifest) -> str:
+    """Format 6: Full-Time Momentum Pulse (10,000ms, scoreboard + xG sparkline, seamless loop)."""
+    p = manifest.payload
+    bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
+    header_title = html.escape(str(p.get("header_title", "FULL-TIME PULSE • UCL NIGHT")))
+    home_team = html.escape(str(p.get("home_team", "BARCELONA")))
+    away_team = html.escape(str(p.get("away_team", "BAYERN")))
+    home_score = html.escape(str(p.get("home_score", "4")))
+    away_score = html.escape(str(p.get("away_score", "1")))
+    xg_line = html.escape(str(p.get("xg_summary", "xG: 2.84 — 1.12  •  BIG CHANCES: 5 — 1")))
+    motm = html.escape(str(p.get("motm_badge", "MOTM: RAPHINHA (9.6)")))
+    reaction_cta = html.escape(str(p.get("reaction_cta", "STATEMENT WIN OR BAYERN COLLAPSE?")))
+
+    springs_js = export_springs_js_snippet()
+    svg_defs = _build_svg_lens_defs(manifest)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{html.escape(manifest.title)}</title>
+  <script src="assets/gsap.min.js"></script>
+  <style>
+{_shared_css()}
+    .f6-header-pos {{ position:absolute; left:120px; top:292px; width:768px; height:64px; }}
+    .f6-header-card {{
+      width:100%; height:100%; border-radius:32px; padding:8px 24px;
+      display:flex; align-items:center; justify-content:space-between;
+      backdrop-filter: url(#lens-768x64-r32) blur(8px) saturate(180%) brightness(1.1);
+    }}
+    .f6-score-pos {{ position:absolute; left:120px; top:460px; width:768px; height:280px; }}
+    .f6-score-card {{
+      width:100%; height:100%; border-radius:32px; padding:24px;
+      backdrop-filter: url(#lens-768x280-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between; align-items:center;
+    }}
+    .f6-mom-pos {{ position:absolute; left:120px; top:770px; width:768px; height:460px; perspective:1000px; }}
+    .f6-mom-card {{
+      width:100%; height:100%; border-radius:32px; padding:24px;
+      backdrop-filter: url(#lens-768x460-r32) blur(8px) saturate(180%) brightness(1.1);
+      display:flex; flex-direction:column; justify-content:space-between;
+    }}
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+{svg_defs}
+    </defs>
+  </svg>
+
+  <div id="lotus-root" data-composition-id="lotus_main" data-width="1080" data-height="1920" data-duration="{manifest.duration_sec}">
+    <div class="z1-bg" style="background-image:url('{bg_url}');"></div>
+    <img class="z2-scrim" src="assets/scrim_z2.png" alt="" />
+
+    <div class="z3-cutout-wrap" id="z3-hero" style="left:190px;top:360px;width:700px;height:430px;">
+      <img class="z3-cutout-img" src="{hero_url}" alt="" />
+    </div>
+
+    <div class="z4-layer">
+      <div class="f6-header-pos">
+        <div class="liquid-glass f6-header-card">
+          <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:30px;letter-spacing:0.03em;text-transform:uppercase;color:#FFFFFF;">{header_title}</span>
+          <span class="lotus-brand-mark">LOTUS XI</span>
+        </div>
+      </div>
+
+      <div class="f6-score-pos">
+        <div class="liquid-glass f6-score-card" id="f6-score-inner">
+          <div class="sheen-overlay" id="f6-score-sheen"></div>
+          <span class="status-pill-crimson" style="font-size:18px;padding:6px 18px;">FULL TIME</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:0 16px;">
+            <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:44px;font-weight:800;color:#FFFFFF;">{home_team}</span>
+            <span class="tabular" id="f6-scoreline" style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:84px;font-weight:800;color:#FACC15;">{home_score} - {away_score}</span>
+            <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:44px;font-weight:800;color:#FFFFFF;">{away_team}</span>
+          </div>
+          <div class="tabular" style="font-size:22px;font-weight:700;color:#67E8F9;">{xg_line}</div>
+        </div>
+      </div>
+
+      <div class="f6-mom-pos">
+        <div class="liquid-glass f6-mom-card" id="f6-mom-inner">
+          <div class="sheen-overlay" id="f6-mom-sheen"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#67E8F9;">90-MIN MOMENTUM PULSE</span>
+            <span id="f6-motm" style="padding:6px 16px;border-radius:14px;background:rgba(52,211,153,0.18);border:1px solid #34D399;color:#34D399;font-size:20px;font-weight:800;opacity:0.4;">{motm}</span>
+          </div>
+          <svg viewBox="0 0 720 210" width="720" height="210" style="border-radius:18px;background:rgba(10,16,28,0.85);border:1px solid rgba(255,255,255,0.14);">
+            <line x1="20" y1="105" x2="700" y2="105" stroke="rgba(255,255,255,0.25)" stroke-width="2" stroke-dasharray="6 6"/>
+            <path id="f6-pulse-path" d="M 20 105 L 80 70 L 140 125 L 210 55 L 280 40 L 350 95 L 420 35 L 490 50 L 560 30 L 630 65 L 700 45" fill="none" stroke="#34D399" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="900" stroke-dashoffset="900"/>
+            <circle id="f6-peak-dot" cx="560" cy="30" r="10" fill="#FACC15" opacity="0"/>
+          </svg>
+          <div style="height:60px;border-radius:18px;background:#0F172A;border:1px solid rgba(255,255,255,0.18);display:flex;align-items:center;justify-content:center;">
+            <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:32px;font-weight:800;color:#FFFFFF;">{reaction_cta}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+{springs_js}
+    const tl = gsap.timeline({{ paused: true }});
+    tl.fromTo("#z3-hero", {{ scale: 1.00 }}, {{ scale: 1.05, duration: 9.4, ease: "none" }}, 0.0);
+    tl.to("#z3-hero", {{ scale: 1.00, duration: 0.6, ease: "power2.inOut" }}, 9.4);
+    tl.fromTo("#f6-scoreline", {{ scale: 0.92 }}, {{ scale: 1.04, duration: 0.397, ease: lotusSpringEase("SPRING_SCORE_POP") }}, 0.15);
+    tl.to("#f6-scoreline", {{ scale: 1.00, duration: 0.25 }}, 0.55);
+    tl.fromTo("#f6-score-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 1.50);
+    tl.to("#f6-pulse-path", {{ strokeDashoffset: 0, duration: 2.2, ease: "power2.out" }}, 1.20);
+    tl.to("#f6-peak-dot", {{ opacity: 1, duration: 0.25 }}, 3.10);
+    tl.to("#f6-motm", {{ opacity: 1, duration: 0.35, ease: lotusSpringEase("SPRING_SNAPPY") }}, 5.00);
+    tl.fromTo("#f6-mom-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 5.20);
+    tl.to("#f6-mom-inner", {{ rotationX: 1.5, duration: 4.5, ease: "sine.inOut" }}, 1.5);
+
+    // Seamless loop reset (9.4s -> 10.0s)
+    tl.to("#f6-pulse-path", {{ strokeDashoffset: 900, duration: 0.60 }}, 9.40);
+    tl.to("#f6-peak-dot", {{ opacity: 0, duration: 0.60 }}, 9.40);
+    tl.to("#f6-motm", {{ opacity: 0.4, duration: 0.60 }}, 9.40);
+    tl.to("#f6-mom-inner", {{ rotationX: 0.0, duration: 0.60 }}, 9.40);
+
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["lotus_main"] = tl;
+  </script>
+</body>
+</html>
+"""
+
+
 def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
-    """Compile validated manifest into HyperFrames index.html."""
+    """Compile validated manifest (F1..F6) into HyperFrames index.html."""
     od = Path(out_dir)
     od.mkdir(parents=True, exist_ok=True)
-    if manifest.format_id == "F1":
-        html_str = _compile_format1_html(manifest)
-    elif manifest.format_id == "F2":
-        html_str = _compile_format2_html(manifest)
-    else:
-        raise ValueError(f"HyperFrames HTML template not yet enabled for format_id={manifest.format_id}")
+    compilers: Dict[str, object] = {
+        "F1": _compile_format1_html,
+        "F2": _compile_format2_html,
+        "F3": _compile_format3_html,
+        "F4": _compile_format4_html,
+        "F5": _compile_format5_html,
+        "F6": _compile_format6_html,
+    }
+    fn = compilers.get(manifest.format_id)
+    if fn is None:
+        raise ValueError(f"HyperFrames HTML template not supported for format_id={manifest.format_id}")
+    html_str = fn(manifest)  # type: ignore[operator]
     index_path = od / "index.html"
     index_path.write_text(html_str, encoding="utf-8")
     return index_path
