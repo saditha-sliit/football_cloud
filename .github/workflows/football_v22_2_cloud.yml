@@ -9,6 +9,18 @@ on:
         description: 'Run newest TEST_FLAG engine (Private test)'
         type: boolean
         default: false
+      run_v33_liquid_glass:
+        description: 'Run V33 Liquid Glass HyperFrames Private Test Mode (skips legacy V25 job)'
+        type: boolean
+        default: false
+      v33_manifest_path:
+        description: "V33 manifest path ('ALL_TESTS' runs Format 1 + Format 2)"
+        required: false
+        default: "ALL_TESTS"
+      v33_private_only:
+        description: 'Force private_only YouTube upload for V33 Liquid Glass'
+        type: boolean
+        default: true
   # Low-Frequency Backup Safety Net (2x/day only -> ~2 mins/day idle cost max):
   schedule:
     - cron: '15 11,23 * * *'
@@ -22,6 +34,7 @@ permissions:
 
 jobs:
   render-and-publish:
+    if: github.event_name != 'workflow_dispatch' || inputs.run_v33_liquid_glass != true
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
 
@@ -108,3 +121,92 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python3 V22_2_PERFECT_cloud_render_and_publish.py
+
+  render-v33-liquid-glass:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_v33_liquid_glass == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HYPERFRAMES_NO_TELEMETRY: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'requirements_v33.txt'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache npm, Chrome Headless Shell / HyperFrames & BiRefNet weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+            ~/.cache/hyperframes
+            ~/.u2net
+            ~/.cache/huggingface
+          key: lotus-xi-v33-browsers-birefnet-${{ runner.os }}-v1
+
+      - name: Install V33 system FFmpeg, fonts, Node & Python deps
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg fonts-inter
+          npm install
+          pip install -r requirements_v33.txt
+          mkdir -p assets/fonts
+          if [ ! -f assets/fonts/BarlowCondensed-Bold.ttf ]; then
+            curl -fsSL "https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-Bold.ttf" \
+              -o assets/fonts/BarlowCondensed-Bold.ttf || true
+          fi
+
+      - name: Pre-flight V33 Syntax & Geometry Gate Audit
+        run: |
+          python3 -m py_compile liquid_glass/*.py
+          python3 -m liquid_glass.geometry_gate
+          python3 -m liquid_glass.spring_baker
+
+      - name: Render V33 Private Test Mode Shorts & Covers
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GOOGLE_CLOUD_TTS_KEY: ${{ secrets.GOOGLE_CLOUD_TTS_KEY }}
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+        run: |
+          PRIV_FLAG=""
+          if [ "${{ inputs.v33_private_only }}" = "true" ]; then
+            PRIV_FLAG="--private-only"
+          fi
+          if [ "${{ inputs.v33_manifest_path }}" = "ALL_TESTS" ] || [ -z "${{ inputs.v33_manifest_path }}" ]; then
+            python3 -m liquid_glass.render_pipeline \
+              --manifest manifests/TEST1_FORMAT1_GLASS_BREAKING_HUD_HAALAND_BARCA.json \
+              $PRIV_FLAG
+            python3 -m liquid_glass.render_pipeline \
+              --manifest manifests/TEST2_FORMAT2_LIQUID_QUOTE_VAULT_FLICK_CAMP_NOU.json \
+              $PRIV_FLAG
+          else
+            python3 -m liquid_glass.render_pipeline \
+              --manifest "${{ inputs.v33_manifest_path }}" \
+              $PRIV_FLAG
+          fi
+
+      - name: Upload V33 Rendered MP4s, Covers & QA Snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: lotus-xi-v33-private-test-outputs
+          path: |
+            output/*.mp4
+            output/covers/*
+            build/*/qa_snapshots/*.png
+            build/*/locked_timeline_manifest.json
+          retention-days: 14
