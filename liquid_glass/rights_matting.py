@@ -152,7 +152,8 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path) -> Path:
         target_w = min(w, int(h * 0.85))
         left = max(0, (w - target_w) // 2)
         cropped = img.crop((left, 0, left + target_w, h))
-        cropped.save(out)
+        cropped.thumbnail((960, 1280), Image.Resampling.LANCZOS)
+        cropped.save(out, format="PNG", optimize=True, compress_level=9)
         return out
 
 
