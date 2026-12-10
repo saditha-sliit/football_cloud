@@ -98,6 +98,9 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "vintage", "historic", "historical", "archive", "archival", "old ", "sepia", "postcard",
     "engraving", "sketch", "monochrome", "black and white", "holloway", "highbury",
     "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park", "import-500px", "aqui", "garden", "park ", "trees", "forest", "billboard", "big screen", "allianz arena by night", "bmw tower", "skyscraper", "office building", "kleedkamer", "dressing room", "locker room", "parking", "car park", "scaffolding", "construction", "bombonera", "boca juniors",
+    "buitenkant", "voorzijde", "ingang", "hoofdingang", "parkeer", "gevel", "straat", "verkeer",
+    "parked", "car ", "cars", "vehicle", "driveway", "side entrance", "main entrance",
+    "empty seats", "empty stand", "no crowd", "closed stadium", "tour ", "stadium tour",
     "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
     "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
@@ -570,7 +573,7 @@ def fetch_wikipedia_lead_portrait(
                     "brazil", "brasil", "selecao", "england", "france", "spain", "espana", "seleccion",
                     "germany", "norway", "norge", "netherlands", "oranje", "portugal", "argentina",
                     "italy", "belgium", "croatia", "egypt", "poland", "uruguay", "colombia", "morocco",
-                    "guinea", "guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast",
+                    "guinea", "guinee", "feguifoot", "f g f", "usmnt", "united states", "knvb", "senegal", "nigeria", "ghana", "cameroon", "ivory coast",
                     "algeria", "tunisia", "japan", "afcon", "africa cup",
                     "world cup", "euro 20", "eurocopa", "nations league", "national team", "olympic",
                 )
@@ -1006,7 +1009,7 @@ def _rank_wikimedia_pages(
                     "world cup", "copa america", "olympic", "selecao", "seleccion",
                     "bulgaria v spain", "france v spain", "spain v ", " v spain", " v france",
                     " v brazil", " v norway", " v england", " v germany", " v portugal", " v argentina",
-                    "norway", "norge", "spain football team", "guinea", "guinee", "f g f guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast", "cote d'ivoire", "afcon", "africa cup",
+                    "norway", "norge", "spain football team", "guinea", "guinee", "f g f guinee", "feguifoot", "usmnt", "united states men", "usa national", "knvb", "jong oranje", "oranje", "netherlands national", "senegal", "nigeria", "ghana", "cameroon", "ivory coast", "cote d'ivoire", "afcon", "africa cup", "caf ", "fifa world cup", "international friendly",
                 )
                 if any(t in title_cats_pl for t in _intl_unconditional):
                     continue
@@ -1028,13 +1031,17 @@ def _rank_wikimedia_pages(
                 # Hard-reject known OLD-CLUB kits for current stars
                 _boost_str = _norm_ascii(" ".join(boost_keywords or []))
                 _old_club_blocks = [
-                    (("real madrid", "rmcf", "bernabeu"), ("psg", "paris saint", "monaco", "ooredoo")),
-                    (("arsenal", "emirates"), ("west ham", "whufc")),
-                    (("dortmund", "bvb", "signal iduna"), ("hoffenheim", "tsg", "hannover")),
-                    (("manchester city", "man city", "etihad"), ("dortmund", "bvb", "salzburg", "molde")),
-                    (("barcelona", "barca", "camp nou"), ("leeds", "rennes", "sporting")),
-                    (("liverpool", "anfield"), ("southampton", "celtic", "groningen")),
-                    (("bayern", "allianz"), ("tottenham", "spurs")),
+                    (("real madrid", "rmcf", "bernabeu"), ("psg", "paris saint", "monaco", "ooredoo", "dortmund", "chelsea", "lyon")),
+                    (("arsenal", "emirates"), ("west ham", "whufc", "chelsea", "manchester city")),
+                    (("dortmund", "bvb", "signal iduna"), ("hoffenheim", "tsg", "hannover", "stuttgart", "vfb", "rennes", "koln", "cologne", "amiens")),
+                    (("manchester city", "man city", "etihad"), ("dortmund", "bvb", "salzburg", "molde", "frankfurt")),
+                    (("barcelona", "barca", "camp nou"), ("leeds", "rennes", "sporting", "leipzig", "bayern")),
+                    (("liverpool", "anfield"), ("southampton", "celtic", "groningen", "roma", "as roma", "internacional", "benfica", "porto", "leipzig", "brighton")),
+                    (("bayern", "allianz"), ("tottenham", "spurs", "crystal palace", "napoli")),
+                    (("psv", "eindhoven", "philips stadion"), ("groningen", "fc groningen", "augsburg", "fc dallas", "dallas", "robey")),
+                    (("manchester united", "man utd", "old trafford", "mufc"), ("bayern", "juventus", "ajax", "sporting", "chelsea", "psg", "inter", "atalanta")),
+                    (("inter", "inter milan", "san siro"), ("atletico", "gladbach", "monchengladbach", "bayern", "chelsea", "manchester united")),
+                    (("atletico", "atleti", "metropolitano"), ("manchester city", "man city", "river plate", "chelsea", "villarreal")),
                 ]
                 _old_club_hit = False
                 for _cur_keys, _bad_keys in _old_club_blocks:
@@ -1399,8 +1406,8 @@ def search_recent_character_candidates(
             )
         return (not_multi, solo_face, recency_tier, m.photo_year, 1 if is_intl else 0, is_wiki_lead)
 
-    # Tier-2 Emergency Fallback (Code Sync v17.3): If strict club+recency filters return 0 candidates,
-    # widen to kit_context="any" Wikimedia search + relaxed Wikipedia lead portrait so we NEVER render an empty hero circle!
+    # Tier-2 Strict-Club Emergency Fallback (Code Sync v17.4): If strict primary search returns 0 candidates,
+    # widen ONLY resolution (480px) while STRICTLY preserving kit_context (NEVER leak international/old-club kits!).
     if not combined:
         try:
             rel_hits = search_wikimedia_editorial_candidates(
@@ -1409,7 +1416,7 @@ def search_recent_character_candidates(
                 min_height=480,
                 prefer_portrait=True,
                 boost_keywords=(boost_keywords or []) + ([club_hint] if club_hint else []),
-                kit_context="any",
+                kit_context=kit_context,
                 photo_style=photo_style,
                 exclude_titles=excluded,
                 require_subject_match=True,
@@ -1417,12 +1424,17 @@ def search_recent_character_candidates(
             )
             _add(rel_hits[:6])
         except Exception as exc:
-            print(f"[rights_matting] Relaxed Wikimedia fallback warning ({query}): {exc}", flush=True)
-        rel_lead = fetch_wikipedia_lead_portrait(query=query, exclude_titles=excluded, allow_relaxed=True)
-        if rel_lead:
-            _add([rel_lead])
+            print(f"[rights_matting] Strict-club Tier-2 fallback warning ({query}): {exc}", flush=True)
+        if not combined:
+            rel_lead = fetch_wikipedia_lead_portrait(
+                query=query,
+                exclude_titles=excluded,
+                allow_relaxed=(kit_context != "club"),
+            )
+            if rel_lead:
+                _add([rel_lead])
         if combined:
-            print(f"[rights_matting] Tier-2 relaxed fallback recovered {len(combined)} candidate(s) for '{query}'", flush=True)
+            print(f"[rights_matting] Tier-2 strict-club fallback recovered {len(combined)} candidate(s) for '{query}'", flush=True)
 
     combined.sort(key=_final_tier_key, reverse=True)
     return combined
@@ -1490,8 +1502,20 @@ def search_recent_background_candidates(
             "football stadium pitch",
             "soccer stadium stands",
         ]
-        if "real madrid" in _club_blob or "bernabeu" in _club_blob:
-            _broad_pool.insert(0, "Santiago Bernabeu stadium interior")
+        _club_stadium_fallbacks = [
+            (("real madrid", "bernabeu"), "Santiago Bernabeu stadium interior crowd"),
+            (("manchester united", "man utd", "old trafford"), "Old Trafford stadium interior crowd"),
+            (("liverpool", "anfield"), "Anfield stadium interior crowd Kop"),
+            (("psv", "eindhoven", "philips"), "Philips Stadion pitch stands interior"),
+            (("dortmund", "bvb", "signal iduna"), "Signal Iduna Park Yellow Wall interior"),
+            (("inter", "san siro", "milan"), "San Siro stadium interior crowd"),
+            (("barcelona", "camp nou"), "Camp Nou stadium interior crowd"),
+            (("arsenal", "emirates"), "Emirates Stadium interior crowd"),
+            (("manchester city", "etihad"), "Etihad Stadium interior crowd"),
+        ]
+        for _keys, _stq in _club_stadium_fallbacks:
+            if any(k in _club_blob for k in _keys):
+                _broad_pool.insert(0, _stq)
         for broad_q in _broad_pool:
             if len(combined) >= 6:
                 break
