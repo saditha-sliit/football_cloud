@@ -176,13 +176,13 @@ def run_drive_live(
                 _archive_manifest(drive, fid, hub_id, archive_id)
                 continue
 
-            # Code Sync v17.7: Auto-heal simple missing #shorts #FootballShorts in description
-            _desc = str(raw_data.get("description") or "").strip()
+            # Code Sync v17.8: Auto-heal simple missing #shorts #FootballShorts in description
+            _desc = str(raw_mf.get("description") or "").strip()
             _desc_l = _desc.lower()
             _missing_tags = [t for t in ("#shorts", "#FootballShorts") if t.lower() not in _desc_l]
             if _missing_tags:
-                raw_data["description"] = (_desc + "\n\n" + " ".join(_missing_tags)).strip()
-                local_manifest.write_text(json.dumps(raw_data, indent=2, ensure_ascii=False), encoding="utf-8")
+                raw_mf["description"] = (_desc + "\n\n" + " ".join(_missing_tags)).strip()
+                local_mf.write_text(json.dumps(raw_mf, indent=2, ensure_ascii=False), encoding="utf-8")
                 print(f"[drive_live_runner] Auto-healed missing CP9 hashtags {_missing_tags} on {slug}")
 
             # Stage 1: Render MP4 + Liquid Glass cover + upload to V33_REVIEW_QUEUE
