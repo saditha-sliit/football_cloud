@@ -511,12 +511,49 @@ def _normalize_video_to_9x16(
     return poster_jpg.exists() and poster_jpg.stat().st_size > 10_000
 
 
+
+_YT_DLP_CMD_CACHE: Optional[list[str]] = None
+
+
+def _resolve_yt_dlp_cmd() -> list[str]:
+    """Resolve yt-dlp via Python module, system binary, or auto-pip-install."""
+    global _YT_DLP_CMD_CACHE
+    if _YT_DLP_CMD_CACHE:
+        return list(_YT_DLP_CMD_CACHE)
+    import importlib.util
+    if importlib.util.find_spec("yt_dlp") is not None:
+        _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
+        return list(_YT_DLP_CMD_CACHE)
+    bin_path = shutil.which("yt-dlp")
+    if bin_path:
+        _YT_DLP_CMD_CACHE = [bin_path]
+        return list(_YT_DLP_CMD_CACHE)
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "yt-dlp"],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if importlib.util.find_spec("yt_dlp") is not None:
+            _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
+            return list(_YT_DLP_CMD_CACHE)
+    except Exception:
+        pass
+    return [sys.executable, "-m", "yt_dlp"]
+
+
+def _fmt_hhmmss(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    h, rem = divmod(s, 3600)
+    m, sec_i = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{sec_i:02d}"
+
+
 def _search_youtube_bg_videos(query: str, max_results: int = 8) -> list[dict[str, Any]]:
     """Search YouTube via yt-dlp flat metadata and return safe fan-cam/match candidates."""
     cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
+        *_resolve_yt_dlp_cmd(),
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",
@@ -572,7 +609,7 @@ def _resolve_yt_cookies_file() -> Optional[str]:
         return None
 
 
-def _download_youtube_video_clip(url: str, raw_out: Path) -> bool:
+def _download_youtube_video_clip(url: str, raw_out: Path, start_sec: float = 3.0, end_sec: float = 22.0) -> bool:
     """Download a short low-bandwidth MP4 segment using yt-dlp with cookies + client fallback."""
     cookies_file = _resolve_yt_cookies_file()
     client_profiles = [
@@ -585,10 +622,11 @@ def _download_youtube_video_clip(url: str, raw_out: Path) -> bool:
     last_err = ""
     for profile in client_profiles:
         raw_out.unlink(missing_ok=True)
+        sec_s = max(0.0, float(start_sec))
+        sec_e = max(sec_s + 10.0, float(end_sec))
+        section_arg = f"*{_fmt_hhmmss(sec_s)}-{_fmt_hhmmss(sec_e)}"
         cmd = [
-            sys.executable,
-            "-m",
-            "yt_dlp",
+            *_resolve_yt_dlp_cmd(),
             "--no-playlist",
             "--no-warnings",
             "--extractor-args",
@@ -600,7 +638,7 @@ def _download_youtube_video_clip(url: str, raw_out: Path) -> bool:
             "-f",
             "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
             "--download-sections",
-            "*00:00:03-00:00:22",
+            section_arg,
             "-o",
             str(raw_out),
             url,
@@ -756,8 +794,10 @@ def fetch_match_background_videos(
             out_mp4 = assets_dir / f"bg_vid_{slot_idx}.mp4"
             out_jpg = assets_dir / f"bg_{slot_idx}.jpg"
             raw_mp4 = tmp_dir / f"agent_url_{u_idx}.mp4"
-            if _download_youtube_video_clip(v_url, raw_mp4):
-                if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=max(0.0, v_start), clip_sec=v_dur):
+            dl_start = max(0.0, v_start)
+            dl_end = dl_start + max(12.0, v_dur + 4.0)
+            if _download_youtube_video_clip(v_url, raw_mp4, start_sec=dl_start, end_sec=dl_end):
+                if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=0.0, clip_sec=v_dur):
                     ready.append((out_mp4, out_jpg))
                     print(f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from agent URL ({v_url[:60]})", flush=True)
             raw_mp4.unlink(missing_ok=True)
