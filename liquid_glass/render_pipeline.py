@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -42,13 +43,145 @@ from .rights_matting import (
     is_sharp_enough,
     is_valid_cutout,
     matte_subject_birefnet,
+    rank_solo_front_candidates,
     search_recent_background_candidates,
     search_recent_character_candidates,
     search_wikimedia_editorial_candidates,
     search_wikimedia_editorial_photo,
+    verify_sharp_solo_front_cutout,
 )
 from .thumbnail_gen import generate_multiplatform_covers
 from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
+
+
+
+# ---------------------------------------------------------------------------
+# Code Sync v17.1 — Dynamic Topic-Matched Atmosphere Algorithm
+# Works dynamically for ANY football club, national team, or competition:
+#   - Crowded matchday stadium / fans / night floodlights (ZERO empty tours)
+#   - Club players' tunnel, dressing/changing room, bench/dugout, trophy cabinet
+# ---------------------------------------------------------------------------
+_OPTIONAL_VENUE_ENRICHMENT = {
+    "liverpool": "Anfield",
+    "real madrid": "Santiago Bernabeu",
+    "arsenal": "Emirates Stadium",
+    "barcelona": "Camp Nou",
+    "manchester city": "Etihad Stadium",
+    "man city": "Etihad Stadium",
+    "borussia dortmund": "Signal Iduna Park",
+    "dortmund": "Signal Iduna Park",
+    "inter milan": "San Siro",
+    "inter": "San Siro",
+    "ac milan": "San Siro",
+    "bayern munich": "Allianz Arena",
+    "bayern": "Allianz Arena",
+    "paris saint-germain": "Parc des Princes",
+    "psg": "Parc des Princes",
+    "chelsea": "Stamford Bridge",
+    "manchester united": "Old Trafford",
+    "man utd": "Old Trafford",
+    "napoli": "Stadio Diego Armando Maradona",
+    "psv": "Philips Stadion",
+    "psv eindhoven": "Philips Stadion",
+    "como": "Stadio Giuseppe Sinigaglia",
+    "como 1907": "Stadio Giuseppe Sinigaglia",
+    "juventus": "Allianz Stadium Turin",
+    "atletico madrid": "Metropolitano Stadium",
+    "aston villa": "Villa Park",
+    "bayer leverkusen": "BayArena",
+    "benfica": "Estadio da Luz",
+    "porto": "Estadio do Dragao",
+    "ajax": "Johan Cruijff ArenA",
+    "tottenham": "Tottenham Hotspur Stadium",
+    "newcastle": "St James Park",
+}
+
+_STOP_TOPIC_WORDS = frozenset({
+    "fc", "cf", "sc", "ac", "as", "ss", "afc", "ucl", "uefa", "fifa", "vs", "v",
+    "the", "and", "for", "with", "from", "into", "over", "under", "after", "before",
+    "goal", "goals", "win", "wins", "winner", "shock", "record", "breaks", "deal",
+    "signs", "sign", "knee", "injury", "scare", "quote", "table", "chaos", "edge",
+    "transfer", "rumour", "confirmed", "breaking", "alert", "live", "match", "night",
+    "2025", "2026", "2027", "2031", "jan", "dec", "md6", "v2", "v3", "v4", "v5", "v6",
+})
+
+def _extract_dynamic_topic_clubs(manifest, club_hint: str = "") -> list[str]:
+    """Dynamically extract 1-2 topic clubs/teams from ANY manifest without requiring a hardcoded list."""
+    p = manifest.payload or {}
+    clubs: list[str] = []
+
+    def _add(name: str) -> None:
+        clean = re.sub(r"\s+", " ", str(name or "")).strip(" -|•,:;!?()[]")
+        if not clean or len(clean) < 3:
+            return
+        low = clean.lower()
+        if low in _STOP_TOPIC_WORDS:
+            return
+        if not any(c.lower() == low for c in clubs):
+            clubs.append(clean)
+
+    # 1. Explicit club hints from manifest
+    if isinstance(p.get("bg_club_hints"), list):
+        for c in p["bg_club_hints"]:
+            _add(c)
+    if club_hint:
+        _add(club_hint)
+    if p.get("club_name"):
+        _add(p["club_name"])
+
+    # 2. Extract club suffix from subject_queries like "Kevin De Bruyne Napoli" or "Nico Paz Como 1907"
+    for sq in (p.get("subject_queries") or []):
+        parts = str(sq).strip().split()
+        if len(parts) >= 3:
+            # Try last 2 words if known multi-word club or capitalized org, else last word
+            tail2 = " ".join(parts[-2:])
+            tail1 = parts[-1]
+            if tail2.lower() in _OPTIONAL_VENUE_ENRICHMENT or any(w in tail2.lower() for w in ("madrid", "city", "united", "milan", "munich", "dortmund", "villa", "leverkusen", "eindhoven", "1907", "hotspur", "saint-germain")):
+                _add(tail2)
+            elif tail1.lower() not in _STOP_TOPIC_WORDS:
+                _add(tail1)
+
+    # 3. Scan title + hook + tactical_role for any known enrichment club or "X vs Y" / "X 2-1 Y" pattern
+    blob_text = " ".join([
+        str(manifest.title or ""),
+        str(p.get("hook_headline") or ""),
+        str(p.get("tactical_role") or ""),
+        str(p.get("speaker_name") or ""),
+    ])
+    blob_low = blob_text.lower()
+    for key in sorted(_OPTIONAL_VENUE_ENRICHMENT.keys(), key=len, reverse=True):
+        if re.search(rf"\b{re.escape(key)}\b", blob_low):
+            _add(key.title())
+
+    # Dynamic regex for "<Team A> vs <Team B>" or "<Team A> 2-1 <Team B>" for brand-new/unlisted clubs
+    for m in re.finditer(r"\b([A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z0-9]{2,})?)\s+(?:vs\.?|v\.?|\d+\s*[\-–]\s*\d+)\s+([A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z0-9]{2,})?)\b", blob_text):
+        _add(m.group(1))
+        _add(m.group(2))
+
+    return clubs[:2]
+
+def _resolve_club_atmosphere(manifest, club_hint: str = ""):
+    """Dynamically synthesize club-matched atmospheric queries for ANY football topic."""
+    clubs = _extract_dynamic_topic_clubs(manifest, club_hint=club_hint)
+    queries: list[str] = []
+    boost: list[str] = [
+        "crowd", "fans", "supporters", "matchday", "night", "floodlights",
+        "atmosphere", "tifo", "tunnel", "dressing room", "locker room",
+        "bench", "dugout", "trophy", "trophies", "cabinet",
+    ]
+
+    for club in clubs:
+        venue = _OPTIONAL_VENUE_ENRICHMENT.get(club.lower(), f"{club} stadium")
+        boost.extend([club.lower(), venue.lower()])
+        queries.extend([
+            f"{venue} matchday crowd fans",
+            f"{venue} night match floodlights atmosphere",
+            f"{venue} players tunnel dugout bench",
+            f"{club} dressing room locker room",
+            f"{club} trophy room cabinet trophies",
+        ])
+
+    return queries, clubs, boost
 
 
 def _load_used_wikimedia_titles(project_dir: Path) -> set[str]:
@@ -148,14 +281,87 @@ def _fetch_and_matte_array(
                 seen_urls.add(c.url)
                 pool.append(c)
 
+    primary_q = clean_queries[0] if clean_queries else ""
+    solo_front_pool = rank_solo_front_candidates(pool, primary_query=primary_q) if pool else []
     cand_idx = 0
-    for slot_path in slot_paths[start_slot:]:
+    for s_offset, slot_path in enumerate(slot_paths[start_slot:]):
+        slot_index = start_slot + s_offset
         if slot_path.exists() and is_valid_cutout(slot_path):
             ready.append(slot_path)
             continue
+
+        # Code Sync v17.2: Slot 0 (front/cover image) strictly enforces sharp solo-player portrait selection
+        if slot_index == 0 and solo_front_pool:
+            selected_front = False
+            fallback_cutout = assets_dir / f"fallback_{slot_path.stem}.png"
+            fallback_meta = None
+            for f_idx, meta in enumerate(solo_front_pool):
+                if meta.title.lower() in seen_titles:
+                    continue
+                raw_tmp = assets_dir / f"raw_{slot_path.stem}_solo_{f_idx}.img"
+                if not download_wikimedia_photo(meta, raw_tmp):
+                    continue
+                if photo_style == "action" and not meta.already_transparent and is_grayscale_image(raw_tmp):
+                    print(f"[render_pipeline] Rejected grayscale front candidate: {meta.title}", flush=True)
+                    raw_tmp.unlink(missing_ok=True)
+                    continue
+                if not meta.already_transparent and not is_sharp_enough(raw_tmp):
+                    print(f"[render_pipeline] Rejected blurry front candidate: {meta.title}", flush=True)
+                    raw_tmp.unlink(missing_ok=True)
+                    continue
+                try:
+                    matte_subject_birefnet(raw_tmp, slot_path)
+                except Exception as exc:
+                    print(f"[render_pipeline] Front matting error ({meta.title}): {exc}", flush=True)
+                    raw_tmp.unlink(missing_ok=True)
+                    slot_path.unlink(missing_ok=True)
+                    continue
+                raw_tmp.unlink(missing_ok=True)
+                if not is_valid_cutout(slot_path):
+                    print(f"[render_pipeline] Rejected ghostly/invalid front cutout: {meta.title}", flush=True)
+                    slot_path.unlink(missing_ok=True)
+                    continue
+                ok_solo, solo_reason = verify_sharp_solo_front_cutout(slot_path)
+                if not ok_solo:
+                    print(
+                        f"[render_pipeline] Rejected front/cover candidate ({solo_reason}): {meta.title}",
+                        flush=True,
+                    )
+                    if fallback_meta is None:
+                        shutil.copy2(slot_path, fallback_cutout)
+                        fallback_meta = meta
+                    slot_path.unlink(missing_ok=True)
+                    continue
+                fallback_cutout.unlink(missing_ok=True)
+                _record_used_wikimedia_title(project_dir, meta.title)
+                seen_titles.add(meta.title.lower())
+                ready.append(slot_path)
+                selected_front = True
+                print(
+                    f"[render_pipeline] Selected SHARP SOLO FRONT {slot_path.name} [{meta.source}, yr={meta.photo_year}, {solo_reason}]: {meta.title}",
+                    flush=True,
+                )
+                if meta.attribution_line and meta.attribution_line not in manifest.description:
+                    manifest.description = manifest.description.rstrip() + f"\n{meta.attribution_line}"
+                break
+            if not selected_front and fallback_meta is not None and fallback_cutout.exists():
+                shutil.move(str(fallback_cutout), str(slot_path))
+                _record_used_wikimedia_title(project_dir, fallback_meta.title)
+                seen_titles.add(fallback_meta.title.lower())
+                ready.append(slot_path)
+                print(
+                    f"[render_pipeline] Used best available fallback front {slot_path.name}: {fallback_meta.title}",
+                    flush=True,
+                )
+                if fallback_meta.attribution_line and fallback_meta.attribution_line not in manifest.description:
+                    manifest.description = manifest.description.rstrip() + f"\n{fallback_meta.attribution_line}"
+            continue
+
         while cand_idx < len(pool):
             meta = pool[cand_idx]
             cand_idx += 1
+            if meta.title.lower() in seen_titles:
+                continue
             raw_tmp = assets_dir / f"raw_{slot_path.stem}_{cand_idx}.img"
             if not download_wikimedia_photo(meta, raw_tmp):
                 continue
@@ -292,18 +498,24 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         bg_queries.extend([str(q).strip() for q in p["wikimedia_bg_queries"] if str(q).strip()])
     if p.get("wikimedia_bg_query"):
         bg_queries.append(str(p["wikimedia_bg_query"]).strip())
+    club_atmo_queries, auto_bg_clubs, auto_bg_boost = _resolve_club_atmosphere(manifest, club_hint=club_hint)
+    # Club-matched crowded stadium, tunnel, dressing room, bench & trophy queries FIRST
+    bg_queries = club_atmo_queries + bg_queries
     bg_queries.extend([
-        "UEFA Champions League stadium pitch night",
-        "football stadium pitch floodlights night",
-        "soccer stadium stands floodlights night",
-        "football stadium interior night match",
+        "UEFA Champions League stadium matchday crowd night",
+        "football stadium packed stands fans floodlights night",
+        "football stadium players tunnel dugout bench",
+        "UEFA Champions League trophy cabinet room",
     ])
-    bg_boost = p.get("bg_boost_keywords") or []
+    bg_boost = list(dict.fromkeys(list(p.get("bg_boost_keywords") or []) + auto_bg_boost))
 
     bg_clubs: list[str] = []
     if isinstance(p.get("bg_club_hints"), list):
         bg_clubs.extend([str(c).strip() for c in p["bg_club_hints"] if str(c).strip()])
-    elif club_hint:
+    for ac in auto_bg_clubs:
+        if ac not in bg_clubs:
+            bg_clubs.append(ac)
+    if club_hint and club_hint not in bg_clubs:
         bg_clubs.append(club_hint)
 
     bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]

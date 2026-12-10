@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Dict, List
 
 from .spring_baker import export_springs_js_snippet
-from .timeline_spec import TimelineManifest
-from .tactical_board_engine import render_f1_tactical_svg, render_f3_tactical_svg, ms_to_sec
+from .timeline_spec import TimelineManifest, ms_to_sec
+from .tactical_board_engine import render_f1_tactical_svg, render_f3_tactical_svg
 
 
 def _build_svg_lens_defs(manifest: TimelineManifest) -> str:

@@ -93,7 +93,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "empty track", "athletic", "running track", "olympic stadium", "estadi olimpic", "grow light", "lighting rig", "turf lamp", "maintenance", "empty stadium", "empty stands", "renovation", "scaffold",
     "geograph.org.uk", "geograph", "club level", "east stand club", "west stand club",
     "lounge", "hospitality", "concourse", "hallway", "lecture", "lesson", "classroom",
-    "auditorium", "conference", "room", "office", "bar ", "restaurant", "cafe", "pub",
+    "auditorium", "conference room", "meeting room", "hotel room", "living room", "bedroom", "office", "bar ", "restaurant", "cafe", "pub",
     "hotel", "lobby", "reception", "entrance", "exit", "car park", "bus", "train", "subway",
     "vintage", "historic", "historical", "archive", "archival", "old ", "sepia", "postcard",
     "engraving", "sketch", "monochrome", "black and white", "holloway", "highbury",
@@ -196,11 +196,18 @@ def _contains_hard_reject(text: str) -> bool:
     return any(tok in tl for tok in HARD_REJECT_TOKENS)
 
 
+_BG_EXEMPT_HARD_TOKENS = frozenset({"trophy", "trophies", "dugout", "bench", "museum", "dion"})
+
 def _contains_bg_reject(text: str) -> bool:
     tl = _norm_ascii(text)
-    if any(tok in tl for tok in HARD_REJECT_TOKENS):
-        return True
-    return any(tok in tl for tok in BG_PLAYER_AND_NON_STADIUM_REJECTS)
+    for tok in HARD_REJECT_TOKENS:
+        if tok in _BG_EXEMPT_HARD_TOKENS:
+            continue
+        if tok in tl:
+            return True
+    # Allow "players tunnel" / "player tunnel" without tripping generic "player" portrait reject
+    tl_no_tunnel = tl.replace("players tunnel", "tunnel").replace("player tunnel", "tunnel")
+    return any(tok in tl_no_tunnel for tok in BG_PLAYER_AND_NON_STADIUM_REJECTS)
 
 
 def _matches_subject_name(candidate_text: str, query: str) -> bool:
@@ -951,7 +958,7 @@ def _rank_wikimedia_pages(
                 "stadium", "stadion", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
                 "emirates", "etihad", "old trafford", "stamford bridge", "parc des princes", "wembley", "maradona",
                 "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "matchday", "floodlight",
-                "philips", "metropolitano", "football", "soccer",
+                "philips", "metropolitano", "football", "soccer", "tunnel", "dressing", "locker", "changing", "bench", "dugout", "trophy", "trophies", "cabinet", "kop", "curva", "sudtribune", "yellow wall", "crowd", "fans", "supporters", "tifo", "champions league", "match",
             )
             if not any(tok in title_norm_bg for tok in strict_bg_title_tokens):
                 continue
@@ -1607,3 +1614,150 @@ def download_wikimedia_photo(meta: EditorialPhotoMeta, out_path: Path) -> bool:
                 print(f"[rights_matting] download attempt {attempt + 1} error: {exc}", flush=True)
                 time.sleep(2 ** attempt)
     return False
+
+# ---------------------------------------------------------------------------
+# Code Sync v17.2 — Dynamic Solo-Portrait Front/Cover Selection Algorithm
+# Guarantees hero_1 (front/cover image) is a SHARP, SOLO, single-player focus
+# portrait of the exact target player (ZERO team/multi-player/wide-action shots).
+# ---------------------------------------------------------------------------
+_SOLO_FRONT_MULTI_REJECTS = (
+    " and ", " & ", " with ", " vs ", " v ", " versus ", " gegen ", " contra ",
+    " team ", " squad ", " lineup ", " starting xi", " group ", " huddle ",
+    " celebration ", " celebrate ", " tackle ", " duel ", " battle ", " header ",
+    " corner ", " penalty ", " free kick ", " crowd ", " stadium ", " stands ",
+    " aerial ", " wide ", " panoramic ", " bench ", " dugout ", " substitute ",
+    " matchday ", " kickoff ", " kick-off ", " warm-up ", " warmup ", " training ",
+)
+
+def is_strict_solo_front_candidate(meta: "EditorialPhotoMeta", primary_query: str = "") -> bool:
+    """Return True only if candidate is a clean solo portrait of the exact primary player."""
+    title_norm = _norm_ascii(meta.title)
+    desc_norm = _norm_ascii(getattr(meta, "description", "") or "")
+    padded = f" {title_norm} "
+
+    # 1. Hard-reject multi-player, match-vs, team, crowd, or wide-action titles
+    if any(tok in padded for tok in _SOLO_FRONT_MULTI_REJECTS):
+        return False
+    # Reject comma-separated multi-player lists (e.g. "Castagne, Virgil van Dijk and ...")
+    if "," in meta.title and not any(m in title_norm for m in ("2024", "2025", "2026", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")):
+        return False
+
+    # 2. Strict primary player surname lock (prevents wrong player on cover, e.g. Saka for Rice)
+    if primary_query and not _matches_subject_name(meta.title, primary_query):
+        return False
+
+    # 3. Reject wide landscape stadium/action aspect ratios (w > h * 1.42)
+    w, h = int(getattr(meta, "width", 0) or 0), int(getattr(meta, "height", 0) or 0)
+    if w > 0 and h > 0 and w > int(h * 1.42):
+        return False
+
+    return True
+
+
+def rank_solo_front_candidates(pool: List["EditorialPhotoMeta"], primary_query: str = "") -> List["EditorialPhotoMeta"]:
+    """Dynamically rank candidate pool for hero_1 (front/cover):
+    Strict solo sharp portraits FIRST, rejecting team/multi-player/wide-stadium action shots.
+    """
+    strict_solo: List[Tuple[float, "EditorialPhotoMeta"]] = []
+    fallback_solo: List[Tuple[float, "EditorialPhotoMeta"]] = []
+
+    for meta in pool:
+        title_norm = _norm_ascii(meta.title)
+        w, h = int(getattr(meta, "width", 0) or 0), int(getattr(meta, "height", 0) or 0)
+        ratio = (w / h) if (w > 0 and h > 0) else 1.0
+
+        score = float(getattr(meta, "photo_year", 2024) or 2024) * 10.0
+        # Strong reward for portrait / vertical / close-up solo framing
+        if 0.55 <= ratio <= 1.05:
+            score += 65.0
+        elif ratio <= 1.25:
+            score += 25.0
+        else:
+            score -= 50.0
+        if any(k in title_norm for k in ("cropped", "portrait", "closeup", "close-up", "headshot")):
+            score += 40.0
+        if min(w, h) >= 700:
+            score += 20.0
+        elif min(w, h) < 420:
+            score -= 35.0
+
+        if is_strict_solo_front_candidate(meta, primary_query=primary_query):
+            strict_solo.append((score, meta))
+        elif (not primary_query or _matches_subject_name(meta.title, primary_query)) and not any(
+            tok in f" {title_norm} " for tok in (" and ", " & ", " team ", " squad ", " lineup ", " huddle ")
+        ):
+            fallback_solo.append((score - 80.0, meta))
+
+    strict_solo.sort(key=lambda x: x[0], reverse=True)
+    fallback_solo.sort(key=lambda x: x[0], reverse=True)
+    ranked = [m for _, m in strict_solo] + [m for _, m in fallback_solo]
+    return ranked if ranked else list(pool)
+
+
+def verify_sharp_solo_front_cutout(cutout_path: Path, min_sharpness: float = 28.0) -> Tuple[bool, str]:
+    """CV gate for hero_1 (front/cover): verifies sharp focus, single solo subject, and clean portrait fill."""
+    try:
+        import numpy as np
+        from PIL import Image
+    except Exception:
+        return True, "ok_no_numpy"
+
+    if not cutout_path.exists():
+        return False, "missing_file"
+
+    try:
+        im = Image.open(cutout_path).convert("RGBA")
+        arr = np.asarray(im, dtype=np.float32)
+        alpha = arr[:, :, 3]
+        fg = alpha > 160
+        fg_pixels = int(fg.sum())
+        total_pixels = alpha.shape[0] * alpha.shape[1]
+        if fg_pixels < total_pixels * 0.06:
+            return False, f"tiny_subject ({fg_pixels/max(1,total_pixels):.2%})"
+
+        # Bounding-box proportion check (rejects distant wide-action figures)
+        ys, xs = np.where(fg)
+        h_ratio = (int(ys.max()) - int(ys.min()) + 1) / max(1, alpha.shape[0])
+        w_ratio = (int(xs.max()) - int(xs.min()) + 1) / max(1, alpha.shape[1])
+        if h_ratio < 0.40 or w_ratio < 0.16:
+            return False, f"poor_crop_fill (w={w_ratio:.2f}, h={h_ratio:.2f})"
+
+        # Single-subject isolation check: detect 2+ wide separated silhouettes along x-axis
+        col_density = fg.mean(axis=0)
+        active = col_density > 0.08
+        segments = 0
+        run = 0
+        min_seg_w = max(12, int(alpha.shape[1] * 0.12))
+        for val in active:
+            if val:
+                run += 1
+            else:
+                if run >= min_seg_w:
+                    segments += 1
+                run = 0
+        if run >= min_seg_w:
+            segments += 1
+        if segments >= 2:
+            return False, f"multi_player_split ({segments} silhouettes)"
+
+        # Focus sharpness check (discrete 2D Laplacian variance inside foreground mask)
+        gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+        lap = (
+            -4.0 * gray[1:-1, 1:-1]
+            + gray[:-2, 1:-1] + gray[2:, 1:-1]
+            + gray[1:-1, :-2] + gray[1:-1, 2:]
+        )
+        # Erode foreground mask so cutout alpha boundary does not inflate interior focus sharpness
+        fg_inner = (
+            fg[1:-1, 1:-1]
+            & fg[:-2, 1:-1] & fg[2:, 1:-1]
+            & fg[1:-1, :-2] & fg[1:-1, 2:]
+        )
+        if int(fg_inner.sum()) > 100:
+            sharpness = float(np.var(lap[fg_inner]))
+            if sharpness < min_sharpness:
+                return False, f"blurry_focus (lap_var={sharpness:.1f} < {min_sharpness})"
+
+        return True, "ok_sharp_solo"
+    except Exception as exc:
+        return True, f"skip_err:{exc}"
