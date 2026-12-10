@@ -201,6 +201,26 @@ def _upload_and_set_thumb(
     return vid_id
 
 
+
+ALLOWED_QA_REVIEWERS = {"ACCOUNT_A", "ACCOUNT_B", "OWNER"}
+
+
+def _is_cp1_cp16_verified(item: Dict[str, Any]) -> tuple[bool, str]:
+    """Hard v13 QA gate: block ANY YouTube upload unless CP1-CP16 passed 16/16."""
+    st = str(item.get("status", "")).strip().lower()
+    if st != "approved":
+        return False, f"status={st!r} (must be 'approved')"
+    if item.get("qa_checkpoints_passed") is not True:
+        return False, "missing qa_checkpoints_passed=true"
+    score = str(item.get("qa_score", "")).strip()
+    if score != "16/16":
+        return False, f"qa_score={score!r} (must be '16/16')"
+    reviewer = str(item.get("qa_reviewer", "")).strip().upper()
+    if reviewer not in ALLOWED_QA_REVIEWERS:
+        return False, f"qa_reviewer={reviewer!r} (must be one of {sorted(ALLOWED_QA_REVIEWERS)})"
+    return True, "CP1-CP16_VERIFIED_16/16"
+
+
 def run_publish_queue(
     approve_slugs: str = "",
     privacy_override: str = "keep_queue",
@@ -238,19 +258,37 @@ def run_publish_queue(
         return {"published": [], "skipped": 0, "queue_url": queue_link, "cleanup": cleanup_report, "replies": reply_report}
 
     slug_tokens = {s.strip() for s in approve_slugs.split(",") if s.strip()}
-    approve_all_review = "ALL_REVIEW" in slug_tokens
+    if "ALL_REVIEW" in slug_tokens:
+        print(
+            "[publish_queue] HARD-BLOCKED: ALL_REVIEW blind approval is permanently disabled in v13. "
+            "Every video must pass CP1-CP16 (16/16) visual QA before YouTube upload."
+        )
+        slug_tokens.discard("ALL_REVIEW")
 
     targets: List[Dict[str, Any]] = []
     for item in items:
         st = str(item.get("status", "")).strip().lower()
         slug = str(item.get("slug", "")).strip()
-        if st == "published":
+        if st in ("published", "rejected_qa", "deleted_by_owner", "deleted_on_youtube", "blocked_duplicate", "blocked_qa_freeze"):
             continue
-        if st in ("approved", "pending"):
+        # Only allow explicit slug approval if CP1-CP16 attestation is already present
+        if st == "review" and slug in slug_tokens:
+            if (
+                item.get("qa_checkpoints_passed") is True
+                and str(item.get("qa_score", "")).strip() == "16/16"
+                and str(item.get("qa_reviewer", "")).strip().upper() in ALLOWED_QA_REVIEWERS
+            ):
+                item["status"] = "approved"
+                st = "approved"
+            else:
+                print(f"[publish_queue] HARD-BLOCKED (NO_CP1_CP16_PASS) {slug}: --approve-slugs refused without 16/16 QA attestation")
+                continue
+
+        ok_qa, qa_reason = _is_cp1_cp16_verified(item)
+        if ok_qa:
             targets.append(item)
-        elif st == "review" and (approve_all_review or slug in slug_tokens):
-            item["status"] = "approved"
-            targets.append(item)
+        elif st in ("approved", "pending"):
+            print(f"[publish_queue] HARD-BLOCKED (NO_CP1_CP16_PASS) {slug}: {qa_reason}")
 
     if not dry_run and youtube is not None:
         _sync_deleted_youtube_videos(youtube, items)
@@ -263,6 +301,12 @@ def run_publish_queue(
             slug = str(item["slug"])
             title = str(item["title"])
             is_long = str(item.get("video_type", "")).lower() == "long" or str(item.get("format_id", "")).startswith("V34")
+
+            # 0. Defense-in-Depth CP1-CP16 Hard Gate (v13)
+            ok_qa_inner, qa_reason_inner = _is_cp1_cp16_verified(item)
+            if not ok_qa_inner:
+                print(f"[publish_queue] HARD-BLOCKED (NO_CP1_CP16_PASS) {slug}: {qa_reason_inner}")
+                continue
 
             # 1. 3-Point Anti-Duplication Gate
             ok_dup, dup_reason = check_three_point_antidup(slug, title, items, recent_yt_titles=recent_yt_titles)
@@ -393,7 +437,7 @@ def run_publish_queue(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Lotus XI Stage-2 Fast Publisher & Engagement Engine")
-    parser.add_argument("--approve-slugs", default="", help="Comma-separated slugs to approve, or ALL_REVIEW")
+    parser.add_argument("--approve-slugs", default="", help="Comma-separated slugs with verified 16/16 CP1-CP16 QA attestation (ALL_REVIEW disabled in v13)")
     parser.add_argument(
         "--privacy-override",
         default="keep_queue",
