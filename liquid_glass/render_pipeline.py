@@ -556,6 +556,12 @@ def run_pipeline(
     private_only: bool = True,
     preview_only: bool = False,
 ) -> Dict[str, Any]:
+    if str(manifest_path).strip().upper() == "DRIVE_LIVE":
+        from .drive_live_runner import run_drive_live
+        return run_drive_live(
+            preview_only=preview_only,
+            private_only=private_only,
+        )
     root = Path(repo_root).resolve()
     raw = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     raw["private_only"] = private_only

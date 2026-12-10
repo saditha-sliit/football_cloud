@@ -46,7 +46,7 @@ def _list_pending_v33_manifests(drive, hub_folder_id: str) -> List[Dict[str, Any
     # Skip queue/state files if any ever land in hub root
     return [
         f for f in files
-        if not str(f["name"]).startswith(("V33_PUBLISH_QUEUE", "YOUTUBE_CLEANUP_QUEUE", "LOTUS_XI_"))
+        if not str(f["name"]).startswith(("V33_PUBLISH_QUEUE", "YOUTUBE_CLEANUP_QUEUE", "LOTUS_XI_", "ARCHIVED_"))
     ]
 
 
@@ -127,9 +127,8 @@ def run_drive_live(
                         it["status"] = "approved"
             save_publish_queue(drive, rev_id, q_items, existing_file_id=q_fid)
 
-            # Archive processed manifest out of hub root so it won't re-render on next run
-            if not preview_only:
-                _archive_manifest(drive, fid, hub_id, archive_id)
+            # Always archive processed manifest out of hub root once staged in V33_REVIEW_QUEUE so it never re-renders
+            _archive_manifest(drive, fid, hub_id, archive_id)
 
     # Stage 2: Publish approved items to YouTube (with freeze QA, anti-dup, seed comment, reply engine, cleanup)
     pub_report: Dict[str, Any] = {}
