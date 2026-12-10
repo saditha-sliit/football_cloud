@@ -1014,7 +1014,7 @@ def _rank_wikimedia_pages(
                 "stadium", "stadion", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
                 "emirates", "etihad", "old trafford", "stamford bridge", "parc des princes", "wembley", "maradona",
                 "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "matchday", "floodlight",
-                "philips", "metropolitano", "football", "soccer", "tunnel", "dressing", "locker", "changing", "bench", "dugout", "trophy", "trophies", "cabinet", "kop", "curva", "sudtribune", "yellow wall", "crowd", "fans", "supporters", "tifo", "champions league", "match",
+                "philips", "metropolitano", "football", "soccer", "tunnel", "bench", "dugout", "trophy", "trophies", "cabinet", "kop", "curva", "sudtribune", "yellow wall", "crowd", "fans", "supporters", "tifo", "champions league", "match",
             )
             if not any(tok in title_norm_bg for tok in strict_bg_title_tokens):
                 continue
@@ -1033,7 +1033,9 @@ def _rank_wikimedia_pages(
         if is_background and 0 < yr < 2012:
             continue
         if not is_background:
-            comb_pl = _norm_ascii(f"{title_raw} {desc} {cats}")
+            artist_pl = _strip_html(ext.get("Artist", {}).get("value", ""))
+            credit_pl = _strip_html(ext.get("Credit", {}).get("value", ""))
+            comb_pl = _norm_ascii(f"{title_raw} {desc} {cats} {artist_pl} {credit_pl}")
             title_cats_pl = _norm_ascii(f"{title_raw} {cats}")
             # Hard-reject very old player photos (<=2021)
             if 0 < yr <= 2021:
