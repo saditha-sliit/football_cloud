@@ -45,6 +45,7 @@ from .rights_matting import (
     matte_subject_birefnet,
     rank_solo_front_candidates,
     _matches_subject_name,
+    _strip_club_and_year_suffix,
     search_recent_background_candidates,
     search_recent_character_candidates,
     search_wikimedia_editorial_candidates,
@@ -423,8 +424,14 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     kit_context = str(p.get("kit_context") or "club").strip().lower()
     default_style = "presser" if manifest.format_id == "F2" else "action"
     photo_style = str(p.get("photo_style") or default_style).strip().lower()
-    boost_kw = p.get("wikimedia_boost_keywords") or ["barcelona", "2024", "2025", "2026"]
-    club_hint = str(p.get("club_hint") or "").strip()
+    club_hint = str(p.get("club_hint") or p.get("hero_club") or "").strip()
+    if not club_hint:
+        for _sq in (p.get("subject_queries") or p.get("hero_queries") or []):
+            _, _inf_c = _strip_club_and_year_suffix(str(_sq))
+            if _inf_c:
+                club_hint = _inf_c
+                break
+    boost_kw = p.get("wikimedia_boost_keywords") or (([club_hint.lower()] if club_hint else []) + ["2026", "2025", "2024"])
 
     # 1. Multi-Character Main Cutout Array (hero_1.png .. hero_3.png + hero_cutout.png)
     cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")

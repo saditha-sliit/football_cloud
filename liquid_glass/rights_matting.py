@@ -102,6 +102,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "parked", "car ", "cars", "vehicle", "driveway", "side entrance", "main entrance",
     "empty seats", "empty stand", "no crowd", "closed stadium", "tour ", "stadium tour",
     "in may 2024", "in june 2024", "in july 2024", "empty stadium", "empty pitch", "no fans", "daylight",
+    "caixabank", "scaffolding", "facade", "exterior", "car park", "parking", "parked", "brick wall", "ticket office",
     "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
     "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
@@ -220,17 +221,50 @@ def _contains_bg_reject(text: str) -> bool:
     return any(tok in tl_no_tunnel for tok in BG_PLAYER_AND_NON_STADIUM_REJECTS)
 
 
+_CLUB_SUFFIX_WORDS = (
+    "manchester united", "man united", "man utd", "manchester city", "man city",
+    "real madrid", "fc barcelona", "barcelona", "borussia dortmund", "dortmund",
+    "psv eindhoven", "eindhoven", "psv", "atletico madrid", "atletico", "atleti",
+    "bayern munich", "bayern munchen", "bayern", "inter milan", "internazionale",
+    "ac milan", "milan", "liverpool", "arsenal", "chelsea", "tottenham", "spurs",
+    "aston villa", "newcastle united", "newcastle", "juventus", "napoli", "roma",
+    "paris saint-germain", "psg", "rb leipzig", "leipzig", "leverkusen", "sporting cp",
+    "porto", "benfica", "ajax", "feyenoord", "como", "real betis", "betis",
+)
+
+
+def _strip_club_and_year_suffix(query: str) -> Tuple[str, str]:
+    """Separate player name from trailing/embedded club name or year (e.g., 'Ricardo Pepi PSV Eindhoven' -> ('Ricardo Pepi', 'PSV Eindhoven'))."""
+    raw = re.sub(r"(202[0-9]|201[0-9])", " ", str(query or "")).strip()
+    raw = re.sub(r"\s+", " ", raw).strip()
+    low = _norm_ascii(raw)
+    extracted_club = ""
+    for club in sorted(_CLUB_SUFFIX_WORDS, key=len, reverse=True):
+        pattern = r"(?:^|\s)" + re.escape(club) + r"(?:\s|$)"
+        m = re.search(pattern, low)
+        if m:
+            extracted_club = club
+            # Remove the matched span from raw (case-insensitive)
+            raw = re.sub(r"(?i)(?:^|\s)" + re.escape(club) + r"(?=\s|$)", " ", raw).strip()
+            raw = re.sub(r"\s+", " ", raw).strip()
+            low = _norm_ascii(raw)
+    return (raw or str(query or "").strip(), extracted_club)
+
+
 def _matches_subject_name(candidate_text: str, query: str) -> bool:
     """Strict accent-normalized subject lock: candidate filename/title MUST contain the player's
     distinctive surname (or primary single name like Pedri / Raphinha).
     """
     cand = _norm_ascii(candidate_text)
-    q_norm = _norm_ascii(query)
+    clean_player_q, _ = _strip_club_and_year_suffix(query)
+    q_norm = _norm_ascii(clean_player_q)
     stop = {
         "fc", "cf", "sc", "ac", "real", "madrid", "barcelona", "barca", "liverpool",
-        "arsenal", "bayern", "munich", "city", "united", "chelsea", "inter", "milan",
-        "psg", "football", "soccer", "player", "jr", "junior", "de", "da", "do", "dos",
-        "van", "von", "el", "al", "2024", "2025", "2026", "2027",
+        "arsenal", "bayern", "munich", "city", "united", "manchester", "chelsea", "inter",
+        "milan", "psg", "psv", "eindhoven", "dortmund", "atletico", "villa", "aston",
+        "juventus", "napoli", "roma", "sporting", "porto", "leipzig", "tottenham", "spurs",
+        "football", "soccer", "player", "jr", "junior", "de", "da", "do", "dos",
+        "van", "von", "el", "al", "2023", "2024", "2025", "2026", "2027",
     }
     tokens = [t for t in re.findall(r"[a-z]+", q_norm) if len(t) >= 3 and t not in stop]
     if not tokens:
@@ -507,6 +541,8 @@ def download_direct_image_url(url: str, out_path: Path) -> bool:
 
 def _resolve_wikipedia_player_title(query: str) -> str:
     """Resolve canonical Wikipedia/Commons name (e.g., 'Vinicius Junior' -> 'Vinícius Júnior')."""
+    player_only, _ = _strip_club_and_year_suffix(query)
+    query = player_only
     q_clean = _norm_ascii(query).strip()
     if q_clean in KNOWN_PLAYER_CATEGORIES:
         return KNOWN_PLAYER_CATEGORIES[q_clean]
@@ -1198,7 +1234,12 @@ def search_wikimedia_editorial_candidates(
     """Relevance-sorted Wikimedia Commons search (NEVER create_timestamp_desc) with strict subject/stadium lock."""
     api = "https://commons.wikimedia.org/w/api.php"
     headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
-    quoted_q = f'"{query.strip()}"' if (not is_background and " " in query.strip()) else query.strip()
+    if not is_background:
+        _pq, _ = _strip_club_and_year_suffix(query)
+        _tail = query.replace(_pq, "", 1).strip() if _pq != query else ""
+        quoted_q = (f'"{_pq}" {_tail}'.strip()) if " " in _pq else query.strip()
+    else:
+        quoted_q = query.strip()
     params = {
         "action": "query",
         "format": "json",
@@ -1271,6 +1312,10 @@ def search_recent_character_candidates(
     3. Flickr CC (subject-locked, when `FLICKR_API_KEY` is set)
     4. Wikimedia Relevance-Sorted Quoted Search (strict surname lock)
     """
+    player_q, inferred_club = _strip_club_and_year_suffix(query)
+    if not club_hint and inferred_club:
+        club_hint = inferred_club
+    query = player_q
     excluded = {t.strip().lower() for t in (exclude_titles or set())}
     combined: List[EditorialPhotoMeta] = []
     seen_urls: Set[str] = set()

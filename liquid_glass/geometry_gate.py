@@ -156,6 +156,19 @@ def validate_public_metadata(manifest: TimelineManifest) -> List[str]:
                 "CP3_MISSING_SUBJECT_QUERIES: Manifest must specify subject_queries/hero_queries/wikimedia_subject_query."
             )
 
+    # Format-specific completeness gates (Code Sync v17.6: prevent Barca/Bayern template default leaks)
+    if manifest.format_id == "F2":
+        if not str(p.get("speaker_name") or "").strip() or not str(p.get("quote_text") or "").strip():
+            errors.append("CP16_F2_MISSING_QUOTE: F2 requires non-empty payload.speaker_name and payload.quote_text.")
+    elif manifest.format_id == "F4":
+        if not isinstance(p.get("standings_rows"), list) or len(p.get("standings_rows", [])) < 4:
+            errors.append("CP16_F4_MISSING_TABLE: F4 requires at least 4 payload.standings_rows.")
+    elif manifest.format_id == "F6":
+        if not (str(p.get("home_team") or "").strip() and str(p.get("away_team") or "").strip()):
+            errors.append("CP16_F6_MISSING_TEAMS: F6 requires payload.home_team and payload.away_team.")
+        if p.get("home_score") is None or p.get("away_score") is None:
+            errors.append("CP16_F6_MISSING_SCORES: F6 requires payload.home_score and payload.away_score.")
+
     # Zero/Null metric blocker on payload tiles/stats
     for tile in manifest.payload.get("dossier_tiles", []):
         metric = str(tile.get("metric", "")).strip()

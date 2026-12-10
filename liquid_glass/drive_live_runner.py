@@ -136,6 +136,7 @@ def run_drive_live(
     )
     if not archive_id:
         archive_id = ensure_review_folder(drive, hub_id, "V33_PROCESSED_MANIFESTS")
+    failed_archive_id = ensure_review_folder(drive, hub_id, "V33_FAILED_MANIFESTS")
     rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
     existing_q_items, existing_q_fid, _ = load_publish_queue(drive, rev_id)
     existing_q_items, pruned_slugs = prune_deleted_queue_entries(drive, existing_q_items)
@@ -175,6 +176,15 @@ def run_drive_live(
                 _archive_manifest(drive, fid, hub_id, archive_id)
                 continue
 
+            # Code Sync v17.7: Auto-heal simple missing #shorts #FootballShorts in description
+            _desc = str(raw_data.get("description") or "").strip()
+            _desc_l = _desc.lower()
+            _missing_tags = [t for t in ("#shorts", "#FootballShorts") if t.lower() not in _desc_l]
+            if _missing_tags:
+                raw_data["description"] = (_desc + "\n\n" + " ".join(_missing_tags)).strip()
+                local_manifest.write_text(json.dumps(raw_data, indent=2, ensure_ascii=False), encoding="utf-8")
+                print(f"[drive_live_runner] Auto-healed missing CP9 hashtags {_missing_tags} on {slug}")
+
             # Stage 1: Render MP4 + Liquid Glass cover + upload to V33_REVIEW_QUEUE
             try:
                 print(f"[drive_live_runner] Rendering V33 Short: {slug} ...")
@@ -206,7 +216,11 @@ def run_drive_live(
                 # Always archive processed manifest out of hub root once staged in V33_REVIEW_QUEUE so it never re-renders
                 _archive_manifest(drive, fid, hub_id, archive_id)
             except Exception as exc:
-                print(f"[drive_live_runner] ERROR rendering {slug} ({fname}): {exc} — skipping to next manifest.")
+                err_s = str(exc)
+                print(f"[drive_live_runner] ERROR rendering {slug} ({fname}): {err_s} — skipping to next manifest.")
+                if any(tok in err_s for tok in ("GEOMETRY_GATE_FAILED", "CP3_CP8_MISSING_HERO_CUTOUT", "CP19_MISSING_STADIUM_BACKGROUND")):
+                    print(f"[drive_live_runner] Anti-Loop Quarantine: moving deterministic failure {fname} -> V33_FAILED_MANIFESTS")
+                    _archive_manifest(drive, fid, hub_id, failed_archive_id)
                 continue
 
     # Stage 2: Publish approved items to YouTube (with freeze QA, anti-dup, seed comment, reply engine, cleanup)
