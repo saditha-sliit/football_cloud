@@ -258,7 +258,7 @@ def _hero_layers_html() -> str:
 def _f5_dual_hero_layers_html() -> str:
     """Render dual-rival Z3 character cutout arrays (left_1..2 and right_1..2) for Format 5 Versus."""
     return (
-        '<div class="z3-cutout-wrap" id="z3-hero" style="left:60px;top:315px;width:960px;height:520px;display:flex;justify-content:space-between;align-items:flex-end;">'
+        '<div class="z3-cutout-wrap" id="z3-hero" style="left:60px;top:365px;width:960px;height:420px;display:flex;justify-content:space-between;align-items:flex-end;">'
         '<div class="z3-dual-side">'
         '<img class="z3-hero-slot" id="z3-left-0" src="assets/left_1.png" alt="" style="opacity:1;" />'
         '<img class="z3-hero-slot" id="z3-left-1" src="assets/left_2.png" alt="" style="opacity:0;" />'
@@ -332,6 +332,218 @@ def _bg_crossfade_js(duration_sec: float, is_loop: bool) -> str:
     )
 
 
+
+def _select_tactical_pattern(manifest: TimelineManifest) -> str:
+    """Pick a distinct tactical pattern per match/video so no two Shorts share identical arrows."""
+    p = manifest.payload
+    explicit = str(p.get("tactical_pattern") or "").strip().lower()
+    valid = {
+        "half_space_overload", "left_wing_inversion", "central_box_crash",
+        "counter_attack_vertical", "high_press_trap", "back_post_switch",
+    }
+    if explicit in valid:
+        return explicit
+    blob = f"{manifest.slug} {manifest.title} {p.get('hook_headline','')} {p.get('tactical_role','')} {p.get('voiceover_script','')}".lower()
+    if any(k in blob for k in ("counter", "sprint", "transition", "breakaway", "mbappe", "pace")):
+        return "counter_attack_vertical"
+    if any(k in blob for k in ("press", "turnover", "trap", "midfield", "recover")):
+        return "high_press_trap"
+    if any(k in blob for k in ("95", "late", "comeback", "box", "penalty", "striker", "haaland", "beier")):
+        return "central_box_crash"
+    if any(k in blob for k in ("left", "raphinha", "vini", "vinicius", "invert")):
+        return "left_wing_inversion"
+    if any(k in blob for k in ("cross", "header", "back post", "corner", "set piece")):
+        return "back_post_switch"
+    patterns = sorted(valid)
+    h = sum(ord(c) for c in (manifest.slug or manifest.title)) % len(patterns)
+    return patterns[h]
+
+
+def _build_f1_tactical_svg(manifest: TimelineManifest) -> str:
+    """Render dynamic F1 tactical SVG (preserves all GSAP IDs: pitch-outline, pitch-decoy, pitch-pass, pitch-arc, pitch-lbl-lw/9/rw, pitch-radar, pitch-marker)."""
+    p = manifest.payload
+    pat = _select_tactical_pattern(manifest)
+    specs = {
+        "counter_attack_vertical": {
+            "d1": (270, 92), "d2": (450, 96),
+            "decoy": "M 510 300 Q 540 210 565 135", "lbl_lw": (510, 316, str(p.get("tactical_run1_label") or "RW")),
+            "pass": "M 360 325 Q 360 220 360 128", "lbl_rw": (360, 342, str(p.get("tactical_pass_label") or "#8")),
+            "arc": "M 225 290 Q 305 205 352 118", "lbl_9": (225, 308, str(p.get("tactical_run2_label") or "#9")),
+            "target": (360, 112),
+        },
+        "central_box_crash": {
+            "d1": (300, 88), "d2": (420, 88),
+            "decoy": "M 205 250 Q 250 175 290 112", "lbl_lw": (205, 268, str(p.get("tactical_run1_label") or "#9")),
+            "pass": "M 580 185 Q 485 150 374 128", "lbl_rw": (580, 204, str(p.get("tactical_pass_label") or "CUTBACK")),
+            "arc": "M 360 312 Q 360 220 360 132", "lbl_9": (360, 330, str(p.get("tactical_run2_label") or "#10")),
+            "target": (360, 122),
+        },
+        "left_wing_inversion": {
+            "d1": (285, 102), "d2": (415, 96),
+            "decoy": "M 130 305 Q 112 215 142 130", "lbl_lw": (130, 322, str(p.get("tactical_run1_label") or "LB")),
+            "pass": "M 520 278 Q 410 212 292 148", "lbl_rw": (520, 296, str(p.get("tactical_pass_label") or "SWITCH")),
+            "arc": "M 195 296 Q 240 218 278 152", "lbl_9": (195, 314, str(p.get("tactical_run2_label") or "LW")),
+            "target": (282, 144),
+        },
+        "high_press_trap": {
+            "d1": (210, 122), "d2": (330, 112),
+            "decoy": "M 155 245 Q 178 188 198 136", "lbl_lw": (155, 264, str(p.get("tactical_run1_label") or "PRESS")),
+            "pass": "M 215 140 Q 290 140 356 126", "lbl_rw": (215, 166, str(p.get("tactical_pass_label") or "STEAL")),
+            "arc": "M 420 265 Q 395 196 368 132", "lbl_9": (420, 284, str(p.get("tactical_run2_label") or "#9")),
+            "target": (362, 122),
+        },
+        "back_post_switch": {
+            "d1": (335, 96), "d2": (445, 104),
+            "decoy": "M 435 280 Q 420 198 402 122", "lbl_lw": (435, 298, str(p.get("tactical_run1_label") or "NEAR")),
+            "pass": "M 585 215 Q 430 145 268 118", "lbl_rw": (585, 234, str(p.get("tactical_pass_label") or "CROSS")),
+            "arc": "M 210 276 Q 232 195 258 124", "lbl_9": (210, 294, str(p.get("tactical_run2_label") or "FAR")),
+            "target": (260, 116),
+        },
+        "half_space_overload": {
+            "d1": (305, 95), "d2": (435, 112),
+            "decoy": "M 255 295 Q 215 210 175 130", "lbl_lw": (255, 316, str(p.get("tactical_run1_label") or "LW")),
+            "pass": "M 575 275 Q 480 205 376 122", "lbl_rw": (580, 296, str(p.get("tactical_pass_label") or "RW")),
+            "arc": "M 160 280 Q 300 190 352 118", "lbl_9": (157, 302, str(p.get("tactical_run2_label") or "#9")),
+            "target": (360, 110),
+        },
+    }
+    s = specs[pat]
+    lx1, ly1, lt1 = s["lbl_lw"]
+    lx2, ly2, lt2 = s["lbl_9"]
+    lx3, ly3, lt3 = s["lbl_rw"]
+    tx, ty = s["target"]
+    return f"""          <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:rgba(11,18,32,0.92);border:1px solid rgba(255,255,255,0.16);">
+            <defs>
+              <marker id="arrow-emerald" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>
+              </marker>
+              <marker id="arrow-cyan" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/>
+              </marker>
+              <marker id="arrow-gold" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/>
+              </marker>
+            </defs>
+            <rect id="pitch-outline" x="30" y="20" width="660" height="340" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3" stroke-dasharray="2000" stroke-dashoffset="2000"/>
+            <rect x="190" y="20" width="340" height="125" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.5"/>
+            <circle cx="360" cy="360" r="80" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5"/>
+            <circle cx="{s['d1'][0]}" cy="{s['d1'][1]}" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
+            <circle cx="{s['d2'][0]}" cy="{s['d2'][1]}" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
+            <path id="pitch-decoy" d="{s['decoy']}" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-emerald)" opacity="0"/>
+            <path id="pitch-pass" d="{s['pass']}" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-gold)" opacity="0"/>
+            <path id="pitch-arc" d="{s['arc']}" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" marker-end="url(#arrow-cyan)"/>
+            <g id="pitch-lbl-lw" opacity="0">
+              <rect x="{lx1-34}" y="{ly1-18}" width="68" height="26" rx="13" fill="#0F172A" stroke="#34D399" stroke-width="2"/>
+              <text x="{lx1}" y="{ly1}" fill="#34D399" font-family="Inter,sans-serif" font-size="13" font-weight="800" text-anchor="middle">{html.escape(lt1[:8])}</text>
+            </g>
+            <g id="pitch-lbl-9" opacity="0">
+              <rect x="{lx2-34}" y="{ly2-18}" width="68" height="26" rx="13" fill="#0F172A" stroke="#67E8F9" stroke-width="2"/>
+              <text x="{lx2}" y="{ly2}" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800" text-anchor="middle">{html.escape(lt2[:8])}</text>
+            </g>
+            <g id="pitch-lbl-rw" opacity="0">
+              <rect x="{lx3-38}" y="{ly3-18}" width="76" height="26" rx="13" fill="#0F172A" stroke="#FACC15" stroke-width="2"/>
+              <text x="{lx3}" y="{ly3}" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800" text-anchor="middle">{html.escape(lt3[:8])}</text>
+            </g>
+            <circle id="pitch-radar" cx="{tx}" cy="{ty}" r="22" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="3" opacity="0"/>
+            <circle id="pitch-marker" cx="{tx}" cy="{ty}" r="11" fill="#FACC15" opacity="0"/>
+          </svg>"""
+
+
+def _build_f3_tactical_svg(manifest: TimelineManifest) -> str:
+    """Render dynamic F3 3D AR Tactical Lens SVG (preserves all GSAP IDs: f3-zone-box, f3-run-1, f3-run-2, f3-pass-3, f3-radar)."""
+    p = manifest.payload
+    pat = _select_tactical_pattern(manifest)
+    specs = {
+        "left_wing_inversion": {
+            "zone": (118, 138, 152, 122, str(p.get("tactical_zone_label") or "LEFT HALF-SPACE")),
+            "def1": (212, 106, "RB"), "def2": (330, 95, "CB"),
+            "run1": ("M 90 336 Q 64 248 102 166", 92, 355, str(p.get("tactical_run1_label") or "LB OVERLAP")),
+            "run2": ("M 162 316 Q 186 244 204 192", 218, 335, str(p.get("tactical_run2_label") or "LW CUT-IN")),
+            "pass3": ("M 462 282 Q 340 216 222 184", 464, 305, str(p.get("tactical_pass_label") or "DIAG SWITCH")),
+            "radar": (204, 184),
+        },
+        "central_box_crash": {
+            "zone": (228, 92, 160, 118, str(p.get("tactical_zone_label") or "PENALTY SPOT")),
+            "def1": (248, 86, "CB"), "def2": (368, 86, "CB"),
+            "run1": ("M 218 278 Q 230 198 258 134", 190, 298, str(p.get("tactical_run1_label") or "#9 PIN RUN")),
+            "run2": ("M 310 344 Q 310 250 308 164", 310, 364, str(p.get("tactical_run2_label") or "LATE BOX CRASH")),
+            "pass3": ("M 506 188 Q 418 164 326 154", 506, 212, str(p.get("tactical_pass_label") or "LOW CUTBACK")),
+            "radar": (308, 154),
+        },
+        "counter_attack_vertical": {
+            "zone": (228, 126, 160, 124, str(p.get("tactical_zone_label") or "HIGH-LINE GAP")),
+            "def1": (228, 118, "CB"), "def2": (388, 118, "CB"),
+            "run1": ("M 472 332 Q 492 238 454 156", 472, 352, str(p.get("tactical_run1_label") or "WIDE SPRINT")),
+            "run2": ("M 308 338 Q 308 242 308 168", 308, 358, str(p.get("tactical_run2_label") or "#9 CHANNEL")),
+            "pass3": ("M 164 316 Q 232 236 298 166", 164, 336, str(p.get("tactical_pass_label") or "THROUGH BALL")),
+            "radar": (308, 162),
+        },
+        "high_press_trap": {
+            "zone": (86, 148, 154, 116, str(p.get("tactical_zone_label") or "PRESS TRAP")),
+            "def1": (162, 198, "FB"), "def2": (290, 122, "CB"),
+            "run1": ("M 190 318 Q 178 262 166 218", 190, 338, str(p.get("tactical_run1_label") or "TRAP PRESS")),
+            "run2": ("M 392 276 Q 356 206 318 148", 392, 296, str(p.get("tactical_run2_label") or "STRIKER DART")),
+            "pass3": ("M 182 198 Q 248 168 308 148", 182, 234, str(p.get("tactical_pass_label") or "TURNOVER")),
+            "radar": (314, 144),
+        },
+        "back_post_switch": {
+            "zone": (140, 88, 152, 116, str(p.get("tactical_zone_label") or "BACK POST ZONE")),
+            "def1": (286, 102, "CB"), "def2": (396, 108, "CB"),
+            "run1": ("M 382 302 Q 368 214 344 134", 382, 322, str(p.get("tactical_run1_label") or "NEAR DECOY")),
+            "run2": ("M 176 298 Q 194 212 214 146", 176, 318, str(p.get("tactical_run2_label") or "FAR POST RUN")),
+            "pass3": ("M 516 226 Q 372 150 232 138", 516, 248, str(p.get("tactical_pass_label") or "WHIPPED CROSS")),
+            "radar": (218, 138),
+        },
+        "half_space_overload": {
+            "zone": (342, 138, 150, 122, str(p.get("tactical_zone_label") or "14M POCKET")),
+            "def1": (285, 95, "CB"), "def2": (408, 106, "LB"),
+            "run1": ("M 526 336 Q 552 248 514 166", 523, 355, str(p.get("tactical_run1_label") or "RB OVERLAP")),
+            "run2": ("M 455 316 Q 426 244 410 192", 395, 335, str(p.get("tactical_run2_label") or "RW CUT-IN")),
+            "pass3": ("M 155 282 Q 275 216 392 184", 150, 305, str(p.get("tactical_pass_label") or "SWITCH PASS")),
+            "radar": (410, 184),
+        },
+    }
+    s = specs[pat]
+    zx, zy, zw, zh, zlbl = s["zone"]
+    r1d, r1x, r1y, r1lbl = s["run1"]
+    r2d, r2x, r2y, r2lbl = s["run2"]
+    p3d, p3x, p3y, p3lbl = s["pass3"]
+    rx, ry = s["radar"]
+    return f"""          <svg viewBox="0 0 615 410" width="615" height="410" style="border-radius:20px;background:rgba(10,16,28,0.92);border:1px solid rgba(255,255,255,0.16);">
+            <defs>
+              <marker id="f3-arr-c" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/></marker>
+              <marker id="f3-arr-e" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/></marker>
+              <marker id="f3-arr-g" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/></marker>
+            </defs>
+            <rect x="25" y="20" width="565" height="370" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3"/>
+            <rect x="165" y="20" width="285" height="118" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.5"/>
+            <rect x="238" y="20" width="139" height="46" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <g id="f3-zone-box" opacity="0">
+              <rect x="{zx}" y="{zy}" width="{zw}" height="{zh}" rx="14" fill="rgba(250,204,21,0.15)" stroke="#FACC15" stroke-width="2.5" stroke-dasharray="8 6"/>
+              <rect x="{zx+8}" y="{zy+6}" width="{zw-16}" height="24" rx="12" fill="rgba(15,23,42,0.94)" stroke="#FACC15" stroke-width="1.5"/>
+              <text x="{zx+zw//2}" y="{zy+22}" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="12" font-weight="800" letter-spacing="0.05em">{html.escape(zlbl[:16])}</text>
+            </g>
+            <circle cx="{s['def1'][0]}" cy="{s['def1'][1]}" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
+            <text x="{s['def1'][0]}" y="{s['def1'][1]+5}" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">{s['def1'][2]}</text>
+            <circle cx="{s['def2'][0]}" cy="{s['def2'][1]}" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
+            <text x="{s['def2'][0]}" y="{s['def2'][1]+5}" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">{s['def2'][2]}</text>
+            <g id="f3-run-1" opacity="0">
+              <path d="{r1d}" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-e)"/>
+              <rect x="{r1x-62}" y="{r1y-19}" width="124" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#34D399" stroke-width="1.8"/>
+              <text x="{r1x}" y="{r1y}" text-anchor="middle" fill="#34D399" font-family="Inter,sans-serif" font-size="12" font-weight="800">{html.escape(r1lbl[:14])}</text>
+            </g>
+            <path id="f3-run-2" d="{r2d}" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="280" stroke-dashoffset="280" marker-end="url(#f3-arr-c)"/>
+            <rect x="{r2x-64}" y="{r2y-19}" width="128" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#67E8F9" stroke-width="1.8"/>
+            <text x="{r2x}" y="{r2y}" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="12" font-weight="800">{html.escape(r2lbl[:14])}</text>
+            <g id="f3-pass-3" opacity="0">
+              <path d="{p3d}" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-g)"/>
+              <rect x="{p3x-68}" y="{p3y-19}" width="136" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#FACC15" stroke-width="1.8"/>
+              <text x="{p3x}" y="{p3y}" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="12" font-weight="800">{html.escape(p3lbl[:14])}</text>
+            </g>
+            <circle id="f3-radar" cx="{rx}" cy="{ry}" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="3" opacity="0"/>
+          </svg>"""
+
+
 def _compile_format1_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
@@ -342,6 +554,15 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     header_title = html.escape(str(p.get("header_title", "TRANSFER DOSSIER")))
     hook_headline = html.escape(str(p.get("hook_headline", "HAALAND TO BARCA — €120M SHOCK?")))
     tiles = p.get("dossier_tiles", [])[:3]
+    _story_blob = f"{manifest.slug} {manifest.title} {p.get('status_pill','')} {p.get('header_title','')} {p.get('story_mode','')}".lower()
+    _is_transfer = str(p.get("story_mode", "")).lower() == "transfer" or any(
+        k in _story_blob for k in ("transfer", "deal", "signs", "contract", "bid", "rumor", "rumour", "loan", "swap", "release clause")
+    )
+    dossier_banner_title = html.escape(str(p.get("dossier_banner") or ("DEAL INTELLIGENCE DOSSIER" if _is_transfer else "MATCH INTELLIGENCE DOSSIER")))
+    meter_banner_title = html.escape(str(p.get("meter_label") or ("TRANSFER CERTAINTY LADDER" if _is_transfer else "MATCH IMPACT METER")))
+    meter_steps = p.get("meter_steps") or (["RUMOR", "REPORTED", "AGREED", "OFFICIAL"] if _is_transfer else ["BUILD-UP", "MOMENTUM", "DECISIVE", "FULL-TIME"])
+    meter_steps_html = "".join(f"<span>{html.escape(str(s).upper())}</span>" for s in meter_steps[:4])
+    f1_tactical_svg = _build_f1_tactical_svg(manifest)
     certainty_stage = int(p.get("certainty_stage", 1))
     quote_text = html.escape(str(p.get("quote_text", "")))
     quote_source = html.escape(str(p.get("quote_source", "Per Spanish Reports • Dec 2026")))
@@ -387,7 +608,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     .f1-header-card {{
       width:100%; height:100%; border-radius:40px; padding:10px 24px;
       display:flex; align-items:center; justify-content:space-between; gap:16px;
-      backdrop-filter: url(#lens-952x80-r40) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-952x80-r40) blur(4px) saturate(180%) brightness(1.1);
     }}
     .f1-hook-pos {{ position:absolute; left:120px; top:888px; width:768px; height:132px; display:flex; align-items:center; justify-content:center; text-align:center; }}
     .f1-hook-text {{
@@ -398,25 +619,25 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     .f1-dossier-pos {{ position:absolute; left:120px; top:820px; width:768px; height:310px; perspective:1000px; }}
     .f1-dossier-card {{
       width:100%; height:100%; border-radius:32px; padding:12px;
-      backdrop-filter: url(#lens-768x310-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x310-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
     .f1-quote-pos {{ position:absolute; left:120px; top:520px; width:768px; height:610px; }}
     .f1-quote-card {{
       width:100%; height:100%; border-radius:32px; padding:24px;
-      backdrop-filter: url(#lens-768x610-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x610-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
     .f1-pitch-pos {{ position:absolute; left:120px; top:420px; width:768px; height:710px; }}
     .f1-pitch-card {{
       width:100%; height:100%; border-radius:32px; padding:24px;
-      backdrop-filter: url(#lens-768x710-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x710-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
     .f1-verdict-pos {{ position:absolute; left:120px; top:880px; width:768px; height:240px; }}
     .f1-verdict-card {{
       width:100%; height:100%; border-radius:32px; padding:20px;
-      backdrop-filter: url(#lens-768x240-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x240-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
   </style>
@@ -453,7 +674,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
       <div class="f1-dossier-pos" id="f1-beat2-wrap" style="opacity:0;">
         <div class="liquid-glass f1-dossier-card" id="f1-dossier-inner">
           <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">
-            <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#F1F5F9;text-transform:uppercase;">DEAL INTELLIGENCE DOSSIER</span>
+            <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#F1F5F9;text-transform:uppercase;">{dossier_banner_title}</span>
             <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
           </div>
           <div style="display:flex;gap:12px;width:744px;">
@@ -466,12 +687,12 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f1-quote-card" id="f1-quote-inner">
           <div class="sheen-overlay" id="f1-quote-sheen"></div>
           <div>
-            <div style="font-size:20px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;margin-bottom:14px;">TRANSFER CERTAINTY LADDER</div>
+            <div style="font-size:20px;font-weight:700;letter-spacing:0.1em;color:#67E8F9;text-transform:uppercase;margin-bottom:14px;">{meter_banner_title}</div>
             <div style="position:relative;height:12px;background:rgba(255,255,255,0.16);border-radius:999px;overflow:hidden;margin-bottom:12px;">
               <div id="f1-certainty-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#67E8F9,#34D399);border-radius:999px;"></div>
             </div>
             <div style="display:flex;justify-content:space-between;font-size:18px;font-weight:700;color:#F1F5F9;">
-              <span>RUMOR</span><span>REPORTED</span><span>AGREED</span><span>OFFICIAL</span>
+              {meter_steps_html}
             </div>
           </div>
           <div style="font-size:34px;line-height:1.3;font-weight:700;color:#FFFFFF;">
@@ -484,41 +705,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
       <div class="f1-pitch-pos" id="f1-beat4-wrap" style="opacity:0;">
         <div class="liquid-glass f1-pitch-card" id="f1-pitch-inner">
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;text-transform:uppercase;">{tactical_role}</div>
-          <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:rgba(11,18,32,0.85);border:1px solid rgba(255,255,255,0.16);">
-            <defs>
-              <marker id="arrow-emerald" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-                <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>
-              </marker>
-              <marker id="arrow-cyan" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-                <path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/>
-              </marker>
-              <marker id="arrow-gold" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-                <path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/>
-              </marker>
-            </defs>
-            <rect id="pitch-outline" x="30" y="20" width="660" height="340" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3" stroke-dasharray="2000" stroke-dashoffset="2000"/>
-            <rect x="190" y="20" width="340" height="125" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.5"/>
-            <circle cx="360" cy="360" r="80" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5"/>
-            <circle cx="305" cy="95" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
-            <circle cx="435" cy="112" r="8" fill="rgba(239,68,68,0.88)" stroke="#FFFFFF" stroke-width="2"/>
-            <path id="pitch-decoy" d="M 255 295 Q 215 210 175 130" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-emerald)" opacity="0"/>
-            <path id="pitch-pass" d="M 575 275 Q 480 205 376 122" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 8" marker-end="url(#arrow-gold)" opacity="0"/>
-            <path id="pitch-arc" d="M 160 280 Q 300 190 352 118" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="320" stroke-dashoffset="320" marker-end="url(#arrow-cyan)"/>
-            <g id="pitch-lbl-lw" opacity="0">
-              <rect x="232" y="298" width="46" height="26" rx="13" fill="#0F172A" stroke="#34D399" stroke-width="2"/>
-              <text x="255" y="316" fill="#34D399" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">LW</text>
-            </g>
-            <g id="pitch-lbl-9" opacity="0">
-              <rect x="134" y="284" width="46" height="26" rx="13" fill="#0F172A" stroke="#67E8F9" stroke-width="2"/>
-              <text x="157" y="302" fill="#67E8F9" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">#9</text>
-            </g>
-            <g id="pitch-lbl-rw" opacity="0">
-              <rect x="556" y="278" width="48" height="26" rx="13" fill="#0F172A" stroke="#FACC15" stroke-width="2"/>
-              <text x="580" y="296" fill="#FACC15" font-family="Inter,sans-serif" font-size="14" font-weight="800" text-anchor="middle">RW</text>
-            </g>
-            <circle id="pitch-radar" cx="360" cy="110" r="22" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="3" opacity="0"/>
-            <circle id="pitch-marker" cx="360" cy="110" r="11" fill="#FACC15" opacity="0"/>
-          </svg>
+{f1_tactical_svg}
           <div style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div style="display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin-bottom:6px;">
@@ -579,6 +766,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.fromTo("#f1-tile-2", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.333);
 
     tl.to("#f1-beat2-wrap", {{ x: -40, opacity: 0, duration: 0.167 }}, 8.333);
+    tl.to("#z3-hero", {{ opacity: 0.0, duration: 0.25 }}, 8.4);
     tl.set("#f1-beat3-wrap", {{ opacity: 1 }}, 8.5);
     tl.fromTo("#f1-quote-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.488, ease: lotusSpringEase("SPRING_CARD_CRIT") }}, 8.5);
     tl.to("#f1-certainty-bar", {{ width: CERTAINTY_PCT + "%", duration: 0.917, ease: "power2.out" }}, 8.833);
@@ -598,7 +786,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.to("#f1-bar-b", {{ width: "70%", duration: 1.0, ease: "power2.out" }}, 18.0);
 
     tl.to(["#f1-beat4-wrap", "#f1-caption-wrap"], {{ opacity: 0, duration: 0.18 }}, 22.820);
-    tl.to("#z3-hero", {{ y: 0, scale: 1.04, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 23.0);
+    tl.to("#z3-hero", {{ opacity: 1.0, y: 0, scale: 1.04, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 23.0);
     tl.set("#f1-beat5-wrap", {{ opacity: 1 }}, 23.0);
     tl.fromTo("#f1-verdict-inner", {{ y: 32, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.391, ease: lotusSpringEase("SPRING_DRAWER") }}, 23.0);
     tl.to("#f1-chip-left", {{ opacity: 1, duration: 0.22 }}, 23.333);
@@ -641,12 +829,12 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     .f2-header-card {{
       width:100%; height:100%; border-radius:32px; padding:8px 24px;
       display:flex; align-items:center; justify-content:space-between;
-      backdrop-filter: url(#lens-768x64-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x64-r32) blur(4px) saturate(180%) brightness(1.1);
     }}
     .f2-plate-pos {{ position:absolute; left:120px; top:760px; width:768px; height:480px; perspective:1000px; }}
     .f2-plate-card {{
       width:100%; height:100%; border-radius:32px; padding:24px;
-      backdrop-filter: url(#lens-768x480-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x480-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
   </style>
@@ -785,7 +973,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     .f3-header-card {{
       width:100%; height:100%; border-radius:40px; padding:10px 24px;
       display:flex; align-items:center; justify-content:space-between; gap:16px;
-      backdrop-filter: url(#lens-952x80-r40) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-952x80-r40) blur(4px) saturate(180%) brightness(1.1);
     }}
     .f3-hook-pos {{ position:absolute; left:120px; top:860px; width:768px; height:160px; display:flex; align-items:center; justify-content:center; text-align:center; }}
     .f3-hook-text {{
@@ -796,20 +984,20 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     .f3-slab-pos {{ position:absolute; left:176px; top:430px; width:655px; height:520px; perspective:900px; }}
     .f3-slab-card {{
       width:100%; height:100%; border-radius:32px; padding:20px;
-      backdrop-filter: url(#lens-768x480-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x480-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
       transform-origin: center center;
     }}
     .f3-telemetry-pos {{ position:absolute; left:120px; top:500px; width:768px; height:610px; }}
     .f3-telemetry-card {{
       width:100%; height:100%; border-radius:32px; padding:28px;
-      backdrop-filter: url(#lens-768x610-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x610-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
     .f3-verdict-pos {{ position:absolute; left:120px; top:880px; width:768px; height:240px; }}
     .f3-verdict-card {{
       width:100%; height:100%; border-radius:32px; padding:20px;
-      backdrop-filter: url(#lens-768x240-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x240-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
   </style>
@@ -850,43 +1038,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
             <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:30px;font-weight:800;color:#67E8F9;letter-spacing:0.05em;">{pitch_subtitle}</span>
             <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
           </div>
-          <svg viewBox="0 0 615 410" width="615" height="410" style="border-radius:20px;background:rgba(10,16,28,0.88);border:1px solid rgba(255,255,255,0.16);">
-            <defs>
-              <marker id="f3-arr-c" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9"/></marker>
-              <marker id="f3-arr-e" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/></marker>
-              <marker id="f3-arr-g" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/></marker>
-            </defs>
-            <rect x="25" y="20" width="565" height="370" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="3"/>
-            <rect x="165" y="20" width="285" height="118" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.5"/>
-            <rect x="238" y="20" width="139" height="46" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
-            <g id="f3-zone-box" opacity="0">
-              <rect x="342" y="138" width="150" height="122" rx="14" fill="rgba(250,204,21,0.15)" stroke="#FACC15" stroke-width="2.5" stroke-dasharray="8 6"/>
-              <rect x="352" y="144" width="130" height="24" rx="12" fill="rgba(15,23,42,0.92)" stroke="#FACC15" stroke-width="1.5"/>
-              <text x="417" y="160" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800" letter-spacing="0.06em">14M POCKET</text>
-            </g>
-            <!-- Opponent Backline Defenders -->
-            <circle cx="285" cy="95" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
-            <text x="285" y="100" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">CB</text>
-            <circle cx="408" cy="106" r="15" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.2"/>
-            <text x="408" y="111" text-anchor="middle" fill="#FFFFFF" font-family="Inter,sans-serif" font-size="13" font-weight="800">LB</text>
-            <!-- RB Decoy Overlap -->
-            <g id="f3-run-1" opacity="0">
-              <path d="M 526 336 Q 552 248 514 166" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-e)"/>
-              <rect x="466" y="336" width="114" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#34D399" stroke-width="1.8"/>
-              <text x="523" y="355" text-anchor="middle" fill="#34D399" font-family="Inter,sans-serif" font-size="13" font-weight="800">RB OVERLAP</text>
-            </g>
-            <!-- RW Diagonal Cut-In -->
-            <path id="f3-run-2" d="M 455 316 Q 426 244 410 192" fill="none" stroke="#67E8F9" stroke-width="6" stroke-linecap="round" stroke-dasharray="280" stroke-dashoffset="280" marker-end="url(#f3-arr-c)"/>
-            <rect x="336" y="316" width="118" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#67E8F9" stroke-width="1.8"/>
-            <text x="395" y="335" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800">RW CUT-IN</text>
-            <!-- Diagonal Switch Pass -->
-            <g id="f3-pass-3" opacity="0">
-              <path d="M 155 282 Q 275 216 392 184" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="10 8" marker-end="url(#f3-arr-g)"/>
-              <rect x="82" y="286" width="136" height="28" rx="14" fill="rgba(15,23,42,0.94)" stroke="#FACC15" stroke-width="1.8"/>
-              <text x="150" y="305" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800">SWITCH PASS</text>
-            </g>
-            <circle id="f3-radar" cx="410" cy="184" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="3" opacity="0"/>
-          </svg>
+{_build_f3_tactical_svg(manifest)}
         </div>
       </div>
 
@@ -933,7 +1085,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
 
     // Beat 2: 3D Slab (2.5s - 18.0s)
     tl.to("#f3-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 2.333);
-    tl.to("#z3-hero", {{ opacity: 0.35, scale: 0.94, duration: 0.443 }}, 2.500);
+    tl.to("#z3-hero", {{ opacity: 0.0, scale: 0.94, duration: 0.300 }}, 2.450);
     tl.set("#f3-beat2-wrap", {{ opacity: 1 }}, 2.500);
     tl.fromTo("#f3-slab-inner", {{ y: 36, rotationX: 18 }}, {{ y: 0, rotationX: 28, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.500);
     tl.to("#f3-zone-box", {{ opacity: 1, duration: 0.400 }}, 4.000);
@@ -1041,7 +1193,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     .f4-header-card {{
       width:100%; height:100%; border-radius:40px; padding:10px 24px;
       display:flex; align-items:center; justify-content:space-between; gap:16px;
-      backdrop-filter: url(#lens-952x80-r40) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-952x80-r40) blur(4px) saturate(180%) brightness(1.1);
     }}
     .f4-hook-pos {{ position:absolute; left:120px; top:870px; width:768px; height:140px; display:flex; align-items:center; justify-content:center; text-align:center; }}
     .f4-hook-text {{
@@ -1051,19 +1203,19 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     .f4-ladder-pos {{ position:absolute; left:120px; top:430px; width:768px; height:690px; }}
     .f4-ladder-card {{
       width:100%; height:100%; border-radius:32px; padding:26px 24px;
-      backdrop-filter: url(#lens-768x690-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x690-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:flex-start; gap:20px;
     }}
     .f4-spot-pos {{ position:absolute; left:120px; top:500px; width:768px; height:610px; }}
     .f4-spot-card {{
       width:100%; height:100%; border-radius:32px; padding:28px;
-      backdrop-filter: url(#lens-768x610-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x610-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
     .f4-verdict-pos {{ position:absolute; left:120px; top:880px; width:768px; height:240px; }}
     .f4-verdict-card {{
       width:100%; height:100%; border-radius:32px; padding:20px;
-      backdrop-filter: url(#lens-768x240-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x240-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
   </style>
@@ -1161,7 +1313,7 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
 
     // Beat 2: Ladder (2.0s - 18.0s)
     tl.to("#f4-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 1.833);
-    tl.to("#z3-hero", {{ opacity: 0.30, scale: 0.94, duration: 0.443 }}, 2.000);
+    tl.to("#z3-hero", {{ opacity: 0.0, scale: 0.94, duration: 0.300 }}, 1.950);
     tl.set("#f4-beat2-wrap", {{ opacity: 1 }}, 2.000);
     tl.fromTo("#f4-ladder-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.000);
     // Window 1: POS 1-4 (2.0s - 10.0s)
@@ -1267,27 +1419,27 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
     .f5-header-card {{
       width:100%; height:100%; border-radius:32px; padding:8px 24px;
       display:flex; align-items:center; justify-content:space-between;
-      backdrop-filter: url(#lens-768x64-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x64-r32) blur(4px) saturate(180%) brightness(1.1);
     }}
-    .f5-spine-pos {{ position:absolute; left:120px; top:460px; width:768px; height:480px; perspective:1000px; }}
+    .f5-spine-pos {{ position:absolute; left:120px; top:785px; width:768px; height:420px; perspective:1000px; }}
     .f5-spine-card {{
       width:100%; height:100%; border-radius:32px; padding:32px 26px 24px;
-      backdrop-filter: url(#lens-768x480-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x480-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
-    .f5-vs-pos {{ position:absolute; left:456px; top:412px; width:96px; height:96px; }}
+    .f5-vs-pos {{ position:absolute; left:456px; top:735px; width:96px; height:96px; }}
     .f5-vs-card {{
       width:100%; height:100%; border-radius:48px;
       background:rgba(220,38,38,0.92); border:2px solid rgba(255,255,255,0.55);
-      backdrop-filter: url(#lens-96x96-r48) blur(8px);
+      backdrop-filter: url(#lens-96x96-r48) blur(4px);
       display:flex; align-items:center; justify-content:center;
       font-family:'Barlow Condensed','Inter',sans-serif; font-size:38px; font-weight:800; color:#FFFFFF;
       box-shadow:0 10px 28px rgba(0,0,0,0.45);
     }}
-    .f5-verdict-pos {{ position:absolute; left:120px; top:970px; width:768px; height:260px; }}
+    .f5-verdict-pos {{ position:absolute; left:120px; top:1225px; width:768px; height:210px; }}
     .f5-verdict-card {{
       width:100%; height:100%; border-radius:28px; padding:20px;
-      backdrop-filter: url(#lens-768x260-r28) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x260-r28) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
   </style>
@@ -1411,18 +1563,18 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
     .f6-header-card {{
       width:100%; height:100%; border-radius:32px; padding:8px 24px;
       display:flex; align-items:center; justify-content:space-between;
-      backdrop-filter: url(#lens-768x64-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x64-r32) blur(4px) saturate(180%) brightness(1.1);
     }}
     .f6-score-pos {{ position:absolute; left:120px; top:460px; width:768px; height:280px; }}
     .f6-score-card {{
       width:100%; height:100%; border-radius:32px; padding:24px;
-      backdrop-filter: url(#lens-768x280-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x280-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
     .f6-mom-pos {{ position:absolute; left:120px; top:770px; width:768px; height:460px; perspective:1000px; }}
     .f6-mom-card {{
       width:100%; height:100%; border-radius:32px; padding:24px;
-      backdrop-filter: url(#lens-768x460-r32) blur(8px) saturate(180%) brightness(1.1);
+      backdrop-filter: url(#lens-768x460-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between;
     }}
   </style>

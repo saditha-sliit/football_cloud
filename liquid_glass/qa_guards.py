@@ -180,3 +180,49 @@ def check_three_point_antidup(
             return False, f"Ledger duplicate: {led_t}"
 
     return True, None
+
+
+def check_cutout_face_and_blur(
+    png_path: Path,
+    min_face_laplacian: float = 55.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Verify a player cutout PNG has exactly 1 sharp, visible human face (no jersey backs, no blur, no selfies)."""
+    if not png_path.exists():
+        return False, {"passed": False, "code": "CUTOUT_NOT_FOUND"}
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        return True, {"skipped": True, "reason": f"missing dependency: {exc}"}
+
+    rgba = cv2.imread(str(png_path), cv2.IMREAD_UNCHANGED)
+    if rgba is None or rgba.ndim != 3 or rgba.shape[2] < 3:
+        return False, {"passed": False, "code": "UNREADABLE_CUTOUT"}
+    h, w = rgba.shape[:2]
+    bgr = rgba[:, :, :3]
+    if rgba.shape[2] == 4:
+        alpha = rgba[:, :, 3:4]
+        bg = np.full_like(bgr, 128)
+        comp = np.where(alpha > 100, bgr, bg)
+    else:
+        comp = bgr
+    gray = cv2.cvtColor(comp, cv2.COLOR_BGR2GRAY)
+    frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
+    min_f = max(24, int(min(w, h) * 0.07))
+    faces = list(frontal.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+    if not faces:
+        faces = list(profile.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+    if not faces:
+        faces = list(profile.detectMultiScale(cv2.flip(gray, 1), scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+    if len(faces) == 0:
+        return False, {"passed": False, "faces": 0, "code": "NO_VISIBLE_FACE"}
+    areas = sorted([fw * fh for (_, _, fw, fh) in faces], reverse=True)
+    if len(areas) >= 2 and areas[1] >= 0.42 * areas[0]:
+        return False, {"passed": False, "faces": len(faces), "code": "MULTI_FACE_CROWD_OR_SELFIE"}
+    fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
+    roi = gray[max(0, fy):min(h, fy + fh), max(0, fx):min(w, fx + fw)]
+    lap = float(cv2.Laplacian(roi, cv2.CV_64F).var()) if roi.size >= 400 else 0.0
+    if lap < min_face_laplacian:
+        return False, {"passed": False, "faces": len(faces), "face_laplacian": round(lap, 1), "code": "BLURRY_FACE"}
+    return True, {"passed": True, "faces": len(faces), "face_laplacian": round(lap, 1), "code": "OK"}

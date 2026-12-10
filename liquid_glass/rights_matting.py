@@ -75,7 +75,7 @@ HARD_REJECT_TOKENS = (
     "museum", "museo", "ticket", "turnstile", "metro", "station", "parking", "sign",
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
-    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel", "laureus", "ea sports", "red carpet", "gala", "ceremony", "ballon d",
+    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel", "laureus", "ea sports", "red carpet", "gala", "ceremony", "ballon d", "tuxedo", "suit", "dinner", "banquet", "award", "trophy", "selfie", "fan ", "fans ", "supporter", "back of", "from behind", "shirt back", "jersey back", "wax", "mannequin", "podium", "press conference", "presser", "interview", "ooredoo", "bib", "training", "warm-up", "warmup", "practice",
     "concert", "rammstein", "coldplay", "taylor swift", "beyonce", "adele", "celine", "dion", "microphone", "tour", "performance", "festival", "singer", "band", "stage", "music",
     "mosque", "masjid", "minaret", "church", "cathedral", "temple", "grave", "cemetery",
     "nfl", "american football", "touchdown", "yard line", "dolphins", "commanders", "falcons",
@@ -90,7 +90,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "celebrat", "interview", "press conference", "presser", "training", "warm-up", "warmup",
     "walking", "arrival", "arriving", "fans outside", "crowd outside", "outside ", "street",
     "road", "avenue", "bridge", "aerial", "satellite", "from space", "skyline", "daytime",
-    "empty track", "athletic", "running track",
+    "empty track", "athletic", "running track", "olympic stadium", "estadi olimpic", "grow light", "lighting rig", "turf lamp", "maintenance", "empty stadium", "empty stands", "renovation", "scaffold",
     "geograph.org.uk", "geograph", "club level", "east stand club", "west stand club",
     "lounge", "hospitality", "concourse", "hallway", "lecture", "lesson", "classroom",
     "auditorium", "conference", "room", "office", "bar ", "restaurant", "cafe", "pub",
@@ -389,6 +389,43 @@ def is_valid_cutout(
             if upper_mean < min_upper_luma:
                 return False
 
+        # STRICT OPENCV FACE + SINGLE-SUBJECT + FACE-SHARPNESS GATE (V33.1)
+        # Blocks back-of-jersey cutouts, bent-over faceless bodies, blurry faces, and multi-person fan selfies!
+        try:
+            import cv2
+            bgr = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR)
+            # Composite onto neutral mid-gray so Haar cascade sees clean contours
+            bg_fill = np.full_like(bgr, 128)
+            comp = np.where(arr[:, :, 3:4] > 100, bgr, bg_fill)
+            gray = cv2.cvtColor(comp, cv2.COLOR_BGR2GRAY)
+            frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
+            min_f = max(24, int(min(w, h) * 0.07))
+            faces = list(frontal.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+            if not faces:
+                faces = list(profile.detectMultiScale(gray, scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+            if not faces:
+                # Try flipped profile face
+                faces = list(profile.detectMultiScale(cv2.flip(gray, 1), scaleFactor=1.10, minNeighbors=4, minSize=(min_f, min_f)))
+            if len(faces) == 0:
+                print(f"[rights_matting] REJECT cutout (NO_VISIBLE_FACE): {Path(png_path).name}", flush=True)
+                return False
+            # Reject multi-person crowd/selfie cutouts (2+ similarly sized large faces)
+            areas = sorted([fw * fh for (_, _, fw, fh) in faces], reverse=True)
+            if len(areas) >= 2 and areas[1] >= 0.42 * areas[0]:
+                print(f"[rights_matting] REJECT cutout (MULTI_FACE_CROWD_OR_SELFIE: {len(faces)} faces): {Path(png_path).name}", flush=True)
+                return False
+            # Face-ROI sharpness / blur check
+            fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
+            face_roi = gray[max(0, fy):min(h, fy + fh), max(0, fx):min(w, fx + fw)]
+            if face_roi.size >= 400:
+                face_lap = float(cv2.Laplacian(face_roi, cv2.CV_64F).var())
+                if face_lap < 55.0:
+                    print(f"[rights_matting] REJECT cutout (BLURRY_FACE lap={face_lap:.1f}): {Path(png_path).name}", flush=True)
+                    return False
+        except ImportError:
+            pass
+
         # Post-matting foreground sharpness QA (resize to <=420px and measure Laplacian inside opaque region)
         gray_small = im.convert("L")
         gray_small.thumbnail((420, 420), Image.Resampling.LANCZOS)
@@ -514,6 +551,13 @@ def fetch_wikipedia_lead_portrait(
                 continue
             meta = fetch_wikimedia_file_by_title(file_title)
             if meta and meta.width >= 500 and meta.height >= 500:
+                _wt = _norm_ascii(meta.title)
+                if any(bad in _wt for bad in ("laureus", "tuxedo", "suit", "gala", "award", "trophy", "selfie", "brazil", "brasil", "england", "france", "spain", "germany", "world cup", "euro 20", "nations league", "olympic")):
+                    print(f"[rights_matting] Skipping non-club/gala Wikipedia lead: {meta.title}", flush=True)
+                    continue
+                if 0 < meta.photo_year <= 2022:
+                    print(f"[rights_matting] Skipping old ({meta.photo_year}) Wikipedia lead: {meta.title}", flush=True)
+                    continue
                 meta.source = "wikipedia_lead"
                 return meta
     except Exception as exc:
@@ -902,6 +946,46 @@ def _rank_wikimedia_pages(
         yr = _extract_year(dt_orig, title_raw, desc, str(ii.get("timestamp", "")))
         if is_background and 0 < yr < 2016:
             continue
+        if not is_background:
+            comb_pl = _norm_ascii(f"{title_raw} {desc}")
+            # Hard-reject very old player photos (<=2021)
+            if 0 < yr <= 2021:
+                continue
+            # Hard-reject international kit photos when club kit is required
+            if kit_context == "club":
+                _intl_hard = (
+                    "brazil", "brasil", "selecao", "cbf", "england", "three lions",
+                    "france national", "les bleus", "fff", "spain national", "seleccion",
+                    "germany national", "dfb", "argentina", "portugal", "netherlands", "oranje",
+                    "norway", "world cup", "euro 2024", "euro_2024", "uefa euro", "copa america",
+                    "nations league", "national team", "olympic", "u21", "u-21", "u19",
+                )
+                _club_override = (
+                    "barcelona", "barca", "real madrid", "manchester city", "arsenal",
+                    "liverpool", "bayern", "dortmund", "bvb", "inter", "chelsea",
+                    "manchester united", "tottenham", "champions league", "premier league", "la liga", "bundesliga",
+                )
+                if any(t in comb_pl for t in _intl_hard) and not any(c in comb_pl for c in _club_override):
+                    continue
+                # Hard-reject known OLD-CLUB kits for current stars
+                _boost_str = _norm_ascii(" ".join(boost_keywords or []))
+                _old_club_blocks = [
+                    (("real madrid", "rmcf", "bernabeu"), ("psg", "paris saint", "monaco", "ooredoo")),
+                    (("arsenal", "emirates"), ("west ham", "whufc")),
+                    (("dortmund", "bvb", "signal iduna"), ("hoffenheim", "tsg", "hannover")),
+                    (("manchester city", "man city", "etihad"), ("dortmund", "bvb", "salzburg", "molde")),
+                    (("barcelona", "barca", "camp nou"), ("leeds", "rennes", "sporting")),
+                    (("liverpool", "anfield"), ("southampton", "celtic", "groningen")),
+                    (("bayern", "allianz"), ("tottenham", "spurs")),
+                ]
+                _old_club_hit = False
+                for _cur_keys, _bad_keys in _old_club_blocks:
+                    if any(ck in _boost_str for ck in _cur_keys):
+                        if any(bk in comb_pl for bk in _bad_keys) and not any(ck in comb_pl for ck in _cur_keys):
+                            _old_club_hit = True
+                            break
+                if _old_club_hit:
+                    continue
 
         meta = EditorialPhotoMeta(
             title=title_raw,
@@ -995,9 +1079,9 @@ def _rank_wikimedia_pages(
 
         if kit_context == "club":
             if any(tok in title_l for tok in club_tokens):
-                score += 34.0
+                score += 45.0
             if any(tok in title_l for tok in intl_tokens):
-                score -= 48.0
+                score -= 220.0
         elif kit_context == "international":
             if any(tok in title_l for tok in intl_tokens):
                 score += 16.0

@@ -64,7 +64,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         parts = [x for x in (m0, m1, str(p.get("certainty_tier") or "REPORTED").upper()) if x]
         sub_telemetry = "  •  ".join(parts[:3])
     elif fmt == "F2":
-        default_badge = str(p.get("speaker_role") or "CAMP NOU").upper()
+        default_badge = str(p.get("speaker_role") or p.get("club_hint") or p.get("status_pill") or "BREAKING QUOTE").upper()
         sub_telemetry = f"{p.get('speaker_name', 'MANAGER')}  •  OFFICIAL PRESSER"
     elif fmt == "F3":
         default_badge = f"{p.get('target_club_code', 'AR')} TACTICAL LENS"
@@ -108,7 +108,8 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
 
 def _style_headline_html(raw_headline: str) -> str:
     """Highlight 'VS', numbers, currency, or the final impactful word in electric gold."""
-    escaped = html.escape(raw_headline.upper())
+    clean_headline = raw_headline.replace("'", "’").replace("&#x27;", "’").replace("&#X27;", "’")
+    escaped = html.escape(clean_headline.upper(), quote=False)
     # Highlight VS in Versus titles
     if " VS " in escaped:
         parts = escaped.split(" VS ", 1)
