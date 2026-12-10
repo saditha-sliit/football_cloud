@@ -498,7 +498,7 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
         lines.append(cur)
     y_txt = 1190 if len(lines) <= 2 else 1165
     for ln in lines[:3]:
-        draw.text((540, y_txt), ln, fill=(255, 255, 255, 255), font=font_title, anchor="mm")
+        draw.text((540, y_txt), ln, fill=(255, 255, 255, 255), font=font_title, anchor="mm", stroke_width=4, stroke_fill=(0, 0, 0, 240))
         y_txt += 72
 
     draw.rounded_rectangle([112, 1345, 968, 1402], radius=16, fill=(255, 255, 255, 20), outline=(255, 255, 255, 40), width=1)
@@ -555,10 +555,13 @@ def generate_multiplatform_covers(
     odir.mkdir(parents=True, exist_ok=True)
     slug = manifest.slug
     full_nb3_cover = os.environ.get("NANO_BANANA_FULL_COVER", "").strip() == "1"
+    prebuilt_cov = bdir / "assets" / "prebuilt_cover.jpg"
+    has_prebuilt_cov = prebuilt_cov.exists() and prebuilt_cov.stat().st_size > 15_000
     nb3_art = bdir / "assets" / "thumb_nb3_art.png"
     nb3_ready = nb3_art.exists() and nb3_art.stat().st_size > 20_000
     if (
-        not nb3_ready
+        not has_prebuilt_cov
+        and not nb3_ready
         and get_gemini_api_key()
         and os.environ.get("V33_DISABLE_NB3", "").strip() != "1"
     ):

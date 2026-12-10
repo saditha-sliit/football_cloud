@@ -601,6 +601,58 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
     return out
 
 
+
+def _ensure_full_length_z1_video_slots(assets_dir: Path, total_duration_sec: float) -> None:
+    """Code Sync v17.37: Guarantee bg_vid_1..3 all exist and each >= (dur/3 + 2.5s) so Z1 NEVER freezes."""
+    import math
+    verified = sorted(p for p in assets_dir.glob("bg_vid_*.mp4") if p.exists() and p.stat().st_size > 40_000)
+    if not verified:
+        return
+    min_slot_sec = max(11.0, math.ceil(float(total_duration_sec or 28.0) / 3.0) + 2.5)
+
+    def _probe_dur(path: Path) -> float:
+        try:
+            pr = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
+                capture_output=True, text=True, timeout=15,
+            )
+            return float((pr.stdout or "0").strip() or "0")
+        except Exception:
+            return 0.0
+
+    def _extend_if_short(path: Path) -> None:
+        d = _probe_dur(path)
+        if d >= min_slot_sec - 0.25 or d <= 0.5:
+            return
+        tmp_ext = path.with_name(path.stem + "_ext.mp4")
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(path),
+                "-t", f"{min_slot_sec:.2f}",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                str(tmp_ext),
+            ],
+            capture_output=True, text=True, timeout=90,
+        )
+        if res.returncode == 0 and tmp_ext.exists() and tmp_ext.stat().st_size > 40_000:
+            tmp_ext.replace(path)
+            print(f"[render_pipeline] Extended {path.name} from {d:.1f}s -> {min_slot_sec:.1f}s (zero-freeze guard)", flush=True)
+        else:
+            tmp_ext.unlink(missing_ok=True)
+
+    # First ensure all existing clips are long enough
+    for vp in verified:
+        _extend_if_short(vp)
+
+    # Fill any missing slots bg_vid_1..3 by cycling verified clips so no slot falls back to a static JPEG
+    for slot_idx in (1, 2, 3):
+        target = assets_dir / f"bg_vid_{slot_idx}.mp4"
+        if target.exists() and target.stat().st_size > 40_000:
+            continue
+        src = verified[(slot_idx - 1) % len(verified)]
+        shutil.copy2(src, target)
+        print(f"[render_pipeline] Filled missing Z1 slot {target.name} from {src.name} (zero-static-fallback)", flush=True)
+
 def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
     """Fetch recent multi-source character cutout arrays (hero_1..3) and topic backgrounds (bg_1..3)."""
     assets_dir = project_dir / "assets"
@@ -790,6 +842,8 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                 "CP20_VIDEO_TRIM_WATERMARK_FAILED: Zero Z1 background video clips passed clean on-pitch action "
                 "and watermark-free trim verification. Re-trim or replace bg_video_segments with clean match action."
             )
+    if os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
+        _ensure_full_length_z1_video_slots(assets_dir, float(manifest.duration_sec or 28.0))
 
     if allow_network and not strict_agent and len(fetched_bgs) < len(bg_slots):
         used_titles = _load_used_wikimedia_titles(project_dir)
@@ -1160,7 +1214,7 @@ def run_pipeline(
     )
     _prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
     if _prebuilt_cov.exists():
-        if bool(manifest.payload.get("prebuilt_cover_has_text", False)):
+        if bool(manifest.payload.get("prebuilt_cover_has_text", False)) and bool(manifest.payload.get("prebuilt_cover_verified_ctr_text", False)):
             from PIL import Image as _CovIm
             _dst_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
             _dst_png = Path(str(cover_meta["thumb_cover_png"]))

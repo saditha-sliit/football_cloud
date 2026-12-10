@@ -259,7 +259,7 @@ def _bg_layers_html() -> str:
         )
         if has_vid:
             t_start = round(max(0.0, idx * seg - (0.55 if idx > 0 else 0.0)), 3)
-            t_dur = round(seg + 1.2, 3)
+            t_dur = round(seg + 1.8, 3)
             lines.append(
                 f'    <video class="z1-bg z1-bg-video clip" id="z1-bg-{idx}" '
                 f'src="{vid_rel}" poster="{jpg_rel}" '
@@ -603,13 +603,57 @@ def _build_f3_tactical_svg(manifest: TimelineManifest) -> str:
           </svg>"""
 
 
+
+def _resolve_club_code(manifest: TimelineManifest) -> str:
+    """Resolve authentic 3-letter club code from manifest payload/title/slug (NEVER hardcode BAR)."""
+    p = manifest.payload
+    for k in ("target_club_code", "club_code", "home_club_code", "primary_club_code"):
+        val = str(p.get(k) or "").strip().upper()
+        if val and len(val) <= 4:
+            return val
+    blob = f"{p.get('club_hint', '')} {p.get('header_title', '')} {manifest.title} {manifest.slug}".lower()
+    club_map = [
+        ("aston villa", "AVL"), ("villa", "AVL"), ("emery", "AVL"),
+        ("chelsea", "CHE"), ("palmer", "CHE"),
+        ("man city", "MCI"), ("manchester city", "MCI"), ("haaland", "MCI"), ("etihad", "MCI"),
+        ("arsenal", "ARS"), ("arteta", "ARS"), ("saka", "ARS"), ("rice", "ARS"),
+        ("real madrid", "RMA"), ("madrid", "RMA"), ("mbappe", "RMA"), ("vinicius", "RMA"), ("bellingham", "RMA"),
+        ("man united", "MUN"), ("man utd", "MUN"), ("manchester united", "MUN"),
+        ("liverpool", "LIV"), ("anfield", "LIV"), ("salah", "LIV"),
+        ("dortmund", "BVB"), ("bvb", "BVB"),
+        ("inter milan", "INT"), ("inter", "INT"),
+        ("bayern", "BAY"), ("munich", "BAY"),
+        ("psg", "PSG"), ("paris", "PSG"),
+        ("tottenham", "TOT"), ("spurs", "TOT"),
+        ("newcastle", "NEW"),
+        ("ac milan", "MIL"), ("milan", "MIL"),
+        ("atletico", "ATM"),
+        ("barcelona", "BAR"), ("barca", "BAR"), ("yamal", "BAR"),
+    ]
+    for kw, code in club_map:
+        if kw in blob:
+            return code
+    return "XI"
+
+
+def _first_vo_sentence(manifest: TimelineManifest, max_chars: int = 96) -> str:
+    """Extract a punchy fallback sentence from voiceover_script when a card text field is omitted."""
+    vo = str(manifest.payload.get("voiceover_script") or "").strip()
+    if not vo:
+        return str(manifest.title or "").strip()[:max_chars]
+    parts = re.split(r"(?<=[.!?])\s+", vo)
+    cand = (parts[0] if parts else vo).strip()
+    if len(cand) > max_chars:
+        cand = cand[: max_chars - 1].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+    return cand
+
 def _compile_format1_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
     left_cutout_url = html.escape(str(p.get("left_cutout", "")))
     right_cutout_url = html.escape(str(p.get("right_cutout", "")))
-    header_pill = html.escape(str(p.get("status_pill") or p.get("kicker_pill") or ""))
+    header_pill = html.escape(str(p.get("status_pill") or p.get("kicker_pill") or p.get("badge_text") or "BREAKING"))
     header_title = html.escape(str(p.get("header_title") or p.get("league_tag") or ""))
     hook_headline = html.escape(str(p.get("hook_headline") or p.get("headline") or manifest.title))
     tiles = p.get("dossier_tiles", [])[:3]
@@ -629,16 +673,17 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         _cs_str = str(_cs_raw or "").strip().upper()
         _cs_map = {"RUMOR": 0, "RUMOUR": 0, "BUILD-UP": 0, "REPORTED": 1, "TALKS": 1, "MOMENTUM": 1, "AGREED": 2, "ADVANCED": 2, "DECISIVE": 2, "OFFICIAL": 3, "CONFIRMED": 3, "FULL-TIME": 3, "DONE": 3}
         certainty_stage = int(_cs_str) if _cs_str.isdigit() else _cs_map.get(_cs_str, 1)
-    quote_text = html.escape(str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or p.get("subline") or ""))
-    quote_source = html.escape(str(p.get("quote_source") or p.get("source_attribution") or ""))
+    quote_text_raw = str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or p.get("impact_note") or p.get("key_insight") or p.get("subline") or _first_vo_sentence(manifest)).strip()
+    quote_text = html.escape(quote_text_raw)
+    quote_source = html.escape(str(p.get("quote_source") or p.get("source_attribution") or "LOTUS XI MATCH DESK"))
     tactical_role = html.escape(str(p.get("tactical_role") or ""))
     metric_a_lbl = html.escape(str(p.get("tactical_metric_a_label") or ""))
     metric_a_val = html.escape(str(p.get("tactical_metric_a_val") or ""))
     metric_b_lbl = html.escape(str(p.get("tactical_metric_b_label") or ""))
     metric_b_val = html.escape(str(p.get("tactical_metric_b_val") or ""))
-    verdict_q = html.escape(str(p.get("verdict_question") or p.get("verdict_cta") or ""))
-    chip_left = html.escape(str(p.get("verdict_left") or "YES"))
-    chip_right = html.escape(str(p.get("verdict_right") or "NO"))
+    verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or p.get("verdict_cta") or p.get("cta_question") or "WHAT IS YOUR VERDICT?"))
+    chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or p.get("left_option") or "YES"))
+    chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or p.get("right_option") or "NO"))
 
     tile_html_parts = []
     for idx, t in enumerate(tiles):
@@ -740,7 +785,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f1-dossier-card" id="f1-dossier-inner">
           <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">
             <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#F1F5F9;text-transform:uppercase;">{dossier_banner_title}</span>
-            <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
+            <span class="club-badge">{html.escape(_resolve_club_code(manifest))}</span>
           </div>
           <div style="display:flex;gap:12px;width:744px;">
 {tiles_html}
@@ -1002,20 +1047,21 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
-    header_pill = html.escape(str(p.get("status_pill") or ""))
-    header_title = html.escape(str(p.get("header_title") or ""))
+    header_pill = html.escape(str(p.get("status_pill") or p.get("kicker_pill") or "TACTICAL LAB"))
+    header_title = html.escape(str(p.get("header_title") or p.get("league_tag") or "AR TACTICAL LENS"))
     hook_headline = html.escape(str(p.get("hook_headline") or manifest.title))
-    pitch_subtitle = html.escape(str(p.get("pitch_subtitle") or ""))
-    callout_text = html.escape(str(p.get("tactical_callout") or ""))
+    pitch_subtitle = html.escape(str(p.get("pitch_subtitle") or "3D TACTICAL SHAPE"))
+    callout_text = html.escape(str(p.get("tactical_callout") or p.get("callout_text") or p.get("telemetry_callout") or p.get("key_insight") or p.get("quote_text") or _first_vo_sentence(manifest)))
     metrics = list(p.get("telemetry_metrics") or [])[:3]
-    verdict_q = html.escape(str(p.get("verdict_question") or ""))
-    chip_left = html.escape(str(p.get("verdict_left") or ""))
-    chip_right = html.escape(str(p.get("verdict_right") or ""))
+    verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or p.get("verdict_cta") or p.get("cta_question") or "WHO WINS THIS BATTLE?"))
+    chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or p.get("left_option") or "YES"))
+    chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or p.get("right_option") or "NO"))
 
     metric_rows = []
     for idx, m in enumerate(metrics):
         lbl = html.escape(str(m.get("label", "")))
-        val = html.escape(str(m.get("val", "")))
+        _raw_pct = max(15, min(100, int(m.get("pct", 75))))
+        val = html.escape(str(m.get("val") or m.get("value") or m.get("display") or f"{_raw_pct}%"))
         pct = max(15, min(100, int(m.get("pct", 75))))
         color = ["#34D399", "#67E8F9", "#FACC15"][idx % 3]
         metric_rows.append(
@@ -1113,7 +1159,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f3-slab-card" id="f3-slab-inner">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:30px;font-weight:800;color:#67E8F9;letter-spacing:0.05em;">{pitch_subtitle}</span>
-            <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
+            <span class="club-badge">{html.escape(_resolve_club_code(manifest))}</span>
           </div>
 {render_f3_tactical_svg(manifest)}
         </div>
@@ -1211,9 +1257,9 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     spot_title = html.escape(str(p.get("spotlight_title") or ""))
     spot_fixture = html.escape(str(p.get("spotlight_fixture") or ""))
     spot_note = html.escape(str(p.get("spotlight_note") or ""))
-    verdict_q = html.escape(str(p.get("verdict_question") or ""))
-    chip_left = html.escape(str(p.get("verdict_left") or ""))
-    chip_right = html.escape(str(p.get("verdict_right") or ""))
+    verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or "WHO TOPS THE TABLE?"))
+    chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or "YES"))
+    chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or "NO"))
 
     def _render_row(idx: int, r: dict) -> str:
         pos = html.escape(str(r.get("pos", idx + 1)))
@@ -1443,9 +1489,9 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
     left_club = html.escape(str(p.get("left_club") or ""))
     right_club = html.escape(str(p.get("right_club") or ""))
     stats = list(p.get("versus_stats") or [])[:3]
-    verdict_q = html.escape(str(p.get("verdict_question") or ""))
-    chip_left = html.escape(str(p.get("verdict_left") or ""))
-    chip_right = html.escape(str(p.get("verdict_right") or ""))
+    verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or "WHO TOPS THE TABLE?"))
+    chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or "YES"))
+    chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or "NO"))
 
     stat_rows = []
     for idx, st in enumerate(stats):

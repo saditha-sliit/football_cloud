@@ -180,24 +180,27 @@ def _upload_and_set_thumb(
 
     if cover_path.exists():
         processed = False
-        for _ in range(24):  # up to 120s
-            status_resp = youtube.videos().list(part="processingDetails", id=vid_id).execute()
-            items = status_resp.get("items") or []
-            p_status = items[0].get("processingDetails", {}).get("processingStatus") if items else None
-            if p_status == "succeeded":
-                processed = True
-                break
-            if p_status in {"failed", "terminated"}:
-                break
-            time.sleep(5)
+        try:
+            for _ in range(24):  # up to 120s
+                status_resp = youtube.videos().list(part="processingDetails", id=vid_id).execute()
+                items = status_resp.get("items") or []
+                p_status = items[0].get("processingDetails", {}).get("processingStatus") if items else None
+                if p_status == "succeeded":
+                    processed = True
+                    break
+                if p_status in {"failed", "terminated"}:
+                    break
+                time.sleep(5)
 
-        if processed:
-            mime = "image/jpeg" if cover_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-            thumb_media = MediaFileUpload(str(cover_path), mimetype=mime, resumable=False)
-            youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
-            print(f"[publish_queue] thumbnails.set succeeded for {vid_id} ({cover_path.name})")
-        else:
-            print(f"[publish_queue] Warning: processingStatus did not reach succeeded for {vid_id}; Frame 0 active.")
+            if processed:
+                mime = "image/jpeg" if cover_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+                thumb_media = MediaFileUpload(str(cover_path), mimetype=mime, resumable=False)
+                youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
+                print(f"[publish_queue] thumbnails.set succeeded for {vid_id} ({cover_path.name})")
+            else:
+                print(f"[publish_queue] Warning: processingStatus did not reach succeeded for {vid_id}; Frame 0 active.")
+        except Exception as thumb_exc:
+            print(f"[publish_queue] Warning: thumbnail/processing poll failed for {vid_id} ({thumb_exc}); keeping uploaded video ID to prevent duplicate uploads.")
 
     return vid_id
 
