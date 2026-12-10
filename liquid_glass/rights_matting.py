@@ -196,7 +196,7 @@ def _contains_hard_reject(text: str) -> bool:
     return any(tok in tl for tok in HARD_REJECT_TOKENS)
 
 
-_BG_EXEMPT_HARD_TOKENS = frozenset({"trophy", "trophies", "dugout", "bench", "museum", "dion"})
+_BG_EXEMPT_HARD_TOKENS = frozenset({"trophy", "trophies", "dugout", "bench", "dion"})
 
 def _contains_bg_reject(text: str) -> bool:
     tl = _norm_ascii(text)
@@ -207,6 +207,12 @@ def _contains_bg_reject(text: str) -> bool:
             return True
     # Allow "players tunnel" / "player tunnel" without tripping generic "player" portrait reject
     tl_no_tunnel = tl.replace("players tunnel", "tunnel").replace("player tunnel", "tunnel")
+    _tour_rejects = (
+        "may 2017", "hospitality", "visitors", "tourist", "tourists", "sprinkler",
+        "museum", "corridor", "hallway", "34071522513", "34071627223", "34750662491", "34882218395",
+    )
+    if any(tok in tl_no_tunnel for tok in _tour_rejects):
+        return True
     return any(tok in tl_no_tunnel for tok in BG_PLAYER_AND_NON_STADIUM_REJECTS)
 
 
@@ -527,6 +533,7 @@ def _resolve_wikipedia_player_title(query: str) -> str:
 def fetch_wikipedia_lead_portrait(
     query: str,
     exclude_titles: Optional[Set[str]] = None,
+    allow_relaxed: bool = False,
 ) -> Optional[EditorialPhotoMeta]:
     """Fetch the canonical high-res Wikipedia infobox face/upper-body portrait (100% identity lock)."""
     canon = _resolve_wikipedia_player_title(query)
@@ -555,20 +562,26 @@ def fetch_wikipedia_lead_portrait(
             file_title = f"File:{page_img}"
             if file_title.lower() in excluded or _contains_hard_reject(file_title):
                 continue
-            meta = fetch_wikimedia_file_by_title(file_title)
+            meta = fetch_wikimedia_file_by_title(file_title, allow_international=allow_relaxed)
             if meta and meta.width >= 500 and meta.height >= 500:
                 _wt = _norm_ascii(f"{meta.title} {meta.attribution_line}")
-                if any(bad in _wt for bad in (
-                    "laureus", "tuxedo", "suit", "gala", "award", "trophy", "selfie",
+                _gala_bad = ("laureus", "tuxedo", "suit", "gala", "award", "trophy", "selfie", "bib", "training", "warm-up", "warmup")
+                _intl_bad = (
                     "brazil", "brasil", "selecao", "england", "france", "spain", "espana", "seleccion",
                     "germany", "norway", "norge", "netherlands", "oranje", "portugal", "argentina",
-                    "italy", "belgium", "croatia", "egypt", "poland", "uruguay", "colombia", "morocco", "guinea", "guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast", "algeria", "tunisia", "japan", "afcon", "africa cup",
+                    "italy", "belgium", "croatia", "egypt", "poland", "uruguay", "colombia", "morocco",
+                    "guinea", "guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast",
+                    "algeria", "tunisia", "japan", "afcon", "africa cup",
                     "world cup", "euro 20", "eurocopa", "nations league", "national team", "olympic",
-                    "bib", "training", "warm-up", "warmup",
-                )):
+                )
+                if any(bad in _wt for bad in _gala_bad):
+                    print(f"[rights_matting] Skipping gala/non-match Wikipedia lead: {meta.title}", flush=True)
+                    continue
+                if not allow_relaxed and any(bad in _wt for bad in _intl_bad):
                     print(f"[rights_matting] Skipping non-club/gala Wikipedia lead: {meta.title}", flush=True)
                     continue
-                if 0 < meta.photo_year <= 2022:
+                min_lead_yr = 2017 if allow_relaxed else 2022
+                if 0 < meta.photo_year <= min_lead_yr:
                     print(f"[rights_matting] Skipping old ({meta.photo_year}) Wikipedia lead: {meta.title}", flush=True)
                     continue
                 meta.source = "wikipedia_lead"
@@ -842,7 +855,7 @@ def search_flickr_cc_photos(
 # SOURCE 4: Wikimedia Commons Relevance-Sorted Search + Shared Ranking Engine
 # ---------------------------------------------------------------------------
 
-def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMeta]:
+def fetch_wikimedia_file_by_title(file_title: str, allow_international: bool = False) -> Optional[EditorialPhotoMeta]:
     """Fetch exact Wikimedia Commons file metadata (e.g., 'File:2022 Hansi Flick (cropped).jpg')."""
     norm_title = file_title.strip()
     if not norm_title:
@@ -876,7 +889,9 @@ def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMet
         cats_val = _strip_html(ext.get("Categories", {}).get("value", ""))
         desc_val = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
         _meta_all = _norm_ascii(f"{page.get('title', '')} {cats_val} {desc_val}")
-        if any(bad in _meta_all for bad in ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america", "laureus", "red carpet", "tuxedo", "mannequin", "sculpture", "exhibition", "museum", "gallery", "costume", "anti-pipeline", "pedri-spade", "material kwe", "statue", "painting", "mural", "textile", "doll", "figurine")):
+        _non_sport_bad = ("laureus", "red carpet", "tuxedo", "mannequin", "sculpture", "exhibition", "museum", "gallery", "costume", "anti-pipeline", "pedri-spade", "material kwe", "statue", "painting", "mural", "textile", "doll", "figurine")
+        _intl_meta_bad = ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america")
+        if any(bad in _meta_all for bad in _non_sport_bad) or (not allow_international and any(bad in _meta_all for bad in _intl_meta_bad)):
             print(f"[rights_matting] Skipping international/gala/non-sport file via metadata: {page.get('title')}", flush=True)
             continue
         if not any(ok in _meta_all for ok in ("football", "soccer", "futbol", "fussball", "calcio", " fc", "fc ", " cf", "cf ", "club", "league", "liga", "premier", "champions", "uefa", "fifa", "match", "stadium", "stadion", "estadio", "barcelona", "madrid", "arsenal", "liverpool", "manchester", "dortmund", "bayern", "inter", "milan", "chelsea", "juventus", "psg", "tottenham", "player", "midfielder", "forward", "striker", "defender", "goalkeeper", "winger", "manager", "coach", "pitch", "jersey", "kit", "goal", "sport", "athlete")):
@@ -950,8 +965,8 @@ def _rank_wikimedia_pages(
         cats = _strip_html(ext.get("Categories", {}).get("value", ""))
 
         if is_background:
-            # Check desc (not broad Wikimedia categories like Buildings/Parks/Trees that false-reject stadiums)
-            if _contains_bg_reject(desc):
+            # Check both title and desc for tour/museum/hospitality/player rejects
+            if _contains_bg_reject(title_raw) or _contains_bg_reject(desc):
                 continue
             title_norm_bg = _norm_ascii(title_raw)
             strict_bg_title_tokens = (
@@ -1384,6 +1399,31 @@ def search_recent_character_candidates(
             )
         return (not_multi, solo_face, recency_tier, m.photo_year, 1 if is_intl else 0, is_wiki_lead)
 
+    # Tier-2 Emergency Fallback (Code Sync v17.3): If strict club+recency filters return 0 candidates,
+    # widen to kit_context="any" Wikimedia search + relaxed Wikipedia lead portrait so we NEVER render an empty hero circle!
+    if not combined:
+        try:
+            rel_hits = search_wikimedia_editorial_candidates(
+                query=query,
+                min_width=480,
+                min_height=480,
+                prefer_portrait=True,
+                boost_keywords=(boost_keywords or []) + ([club_hint] if club_hint else []),
+                kit_context="any",
+                photo_style=photo_style,
+                exclude_titles=excluded,
+                require_subject_match=True,
+                is_background=False,
+            )
+            _add(rel_hits[:6])
+        except Exception as exc:
+            print(f"[rights_matting] Relaxed Wikimedia fallback warning ({query}): {exc}", flush=True)
+        rel_lead = fetch_wikipedia_lead_portrait(query=query, exclude_titles=excluded, allow_relaxed=True)
+        if rel_lead:
+            _add([rel_lead])
+        if combined:
+            print(f"[rights_matting] Tier-2 relaxed fallback recovered {len(combined)} candidate(s) for '{query}'", flush=True)
+
     combined.sort(key=_final_tier_key, reverse=True)
     return combined
 
@@ -1443,13 +1483,16 @@ def search_recent_background_candidates(
             print(f"[rights_matting] Wikimedia BG search warning ({clean_bq}): {exc}", flush=True)
 
     if len(combined) < 3:
-        for broad_q in (
+        _club_blob = " ".join(club_hints or []).lower()
+        _broad_pool = [
             "Wembley Stadium interior pitch",
-            "Santiago Bernabeu stadium interior",
-            "Signal Iduna Park stadium interior",
-            "Anfield stadium pitch",
             "UEFA Champions League stadium pitch",
-        ):
+            "football stadium pitch",
+            "soccer stadium stands",
+        ]
+        if "real madrid" in _club_blob or "bernabeu" in _club_blob:
+            _broad_pool.insert(0, "Santiago Bernabeu stadium interior")
+        for broad_q in _broad_pool:
             if len(combined) >= 6:
                 break
             try:

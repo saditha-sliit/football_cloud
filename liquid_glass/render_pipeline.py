@@ -170,16 +170,22 @@ def _resolve_club_atmosphere(manifest, club_hint: str = ""):
         "bench", "dugout", "trophy", "trophies", "cabinet",
     ]
 
+    _VENUE_ALIASES = {
+        "Signal Iduna Park": ["Westfalenstadion"],
+        "San Siro": ["Stadio Giuseppe Meazza"],
+        "Metropolitano Stadium": ["Estadio Metropolitano", "Wanda Metropolitano"],
+    }
     for club in clubs:
         venue = _OPTIONAL_VENUE_ENRICHMENT.get(club.lower(), f"{club} stadium")
         boost.extend([club.lower(), venue.lower()])
         queries.extend([
-            f"{venue} matchday crowd fans",
-            f"{venue} night match floodlights atmosphere",
-            f"{venue} players tunnel dugout bench",
-            f"{club} dressing room locker room",
-            f"{club} trophy room cabinet trophies",
+            f"{venue} stadium",
+            f"{venue} pitch",
+            f"{venue} crowd",
         ])
+        for alias in _VENUE_ALIASES.get(venue, []):
+            boost.append(alias.lower())
+            queries.extend([f"{alias} stadium", f"{alias} pitch"])
 
     return queries, clubs, boost
 
@@ -443,6 +449,11 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         shutil.copy2(fetched_heroes[0], cutout_abs)
 
     if not cutout_abs.exists():
+        if allow_network and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
+            raise RuntimeError(
+                "CP3_CP8_MISSING_HERO_CUTOUT: Zero valid hero cutouts fetched for subject_queries="
+                f"{subj_queries!r}; blocking render so an empty hero circle is never produced."
+            )
         from PIL import Image as _Image
 
         cutout_abs.parent.mkdir(parents=True, exist_ok=True)

@@ -60,8 +60,16 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         tiles = p.get("dossier_tiles") or []
         m0 = tiles[0].get("metric", "") if len(tiles) > 0 else ""
         m1 = tiles[1].get("metric", "") if len(tiles) > 1 else ""
-        default_badge = f"{m0} SHOCK".strip() if m0 else "TRANSFER DOSSIER"
-        parts = [x for x in (m0, m1, str(p.get("certainty_tier") or "REPORTED").upper()) if x]
+        f1_mode = str(p.get("f1_mode") or "transfer").strip().lower()
+        if f1_mode == "match":
+            default_badge = f"{m0} SHOCK".strip() if m0 else "MATCHDAY SHOCK"
+            stage_lbl = str(p.get("match_stage_label") or p.get("certainty_tier") or "FULL-TIME").strip().upper()
+            if stage_lbl in ("RUMOR", "REPORTED", "AGREED", ""):
+                stage_lbl = "FULL-TIME"
+            parts = [x for x in (m0, m1, stage_lbl) if x]
+        else:
+            default_badge = f"{m0} SHOCK".strip() if m0 else "TRANSFER DOSSIER"
+            parts = [x for x in (m0, m1, str(p.get("certainty_tier") or "REPORTED").upper()) if x]
         sub_telemetry = "  •  ".join(parts[:3])
     elif fmt == "F2":
         default_badge = str(p.get("speaker_role") or p.get("club_hint") or p.get("status_pill") or "BREAKING QUOTE").upper()
