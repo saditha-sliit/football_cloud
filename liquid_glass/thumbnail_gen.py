@@ -513,12 +513,16 @@ def _export_jpg_variants(png_path: Path, out_dir: Path, slug: str) -> tuple[Path
 def generate_multiplatform_covers(
     manifest: TimelineManifest,
     build_dir: str | Path,
-    output_dir: str | Path,
+    output_dir: str | Path | None = None,
     use_hyperframes: bool = True,
+    out_dir: str | Path | None = None,
 ) -> Dict[str, str]:
     """Generate thumb_cover.png, thumb_cover.jpg, and carousel_slide1_4x5.jpg."""
     bdir = Path(build_dir)
-    odir = Path(output_dir)
+    target_dir = output_dir if output_dir is not None else out_dir
+    if target_dir is None:
+        target_dir = bdir / "covers"
+    odir = Path(target_dir)
     odir.mkdir(parents=True, exist_ok=True)
     slug = manifest.slug
 

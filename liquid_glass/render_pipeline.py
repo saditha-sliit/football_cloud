@@ -605,7 +605,7 @@ def run_pipeline(
     cover_meta = generate_multiplatform_covers(
         manifest=manifest,
         build_dir=build_dir,
-        out_dir=root / "output" / "covers",
+        output_dir=root / "output" / "covers",
         use_hyperframes=(not dry_run_compile_only),
     )
     manifest.payload["cover_metadata"] = cover_meta
