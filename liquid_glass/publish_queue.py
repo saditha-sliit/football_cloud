@@ -69,6 +69,59 @@ def _get_youtube_service():
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
+
+def _sync_deleted_youtube_videos(youtube, items: List[Dict[str, Any]]) -> int:
+    """Verify every `status == 'published'` item still exists on YouTube.
+    If the owner deleted a video in YouTube Studio, flip it to `deleted_on_youtube`
+    so anti-duplication never blocks a clean re-render!
+    """
+    if youtube is None:
+        return 0
+    pub_items = [it for it in items if str(it.get("status", "")).lower() == "published" and it.get("youtube_video_id")]
+    if not pub_items:
+        return 0
+    existing_ids: set[str] = set()
+    all_ids = [str(it["youtube_video_id"]).strip() for it in pub_items if str(it.get("youtube_video_id", "")).strip()]
+    for i in range(0, len(all_ids), 50):
+        chunk = all_ids[i:i+50]
+        try:
+            resp = youtube.videos().list(part="id", id=",".join(chunk)).execute()
+            for v in resp.get("items") or []:
+                if v.get("id"):
+                    existing_ids.add(str(v["id"]))
+        except Exception as exc:
+            print(f"[publish_queue] Warning: live YouTube existence check failed: {exc}")
+            return 0
+    cleared = 0
+    for it in pub_items:
+        vid = str(it.get("youtube_video_id", "")).strip()
+        if vid and vid not in existing_ids:
+            it["status"] = "deleted_on_youtube"
+            it["qa_note"] = "Removed from YouTube by owner; cleared for fresh re-render"
+            print(f"[publish_queue] Synced deleted YouTube video -> cleared duplicate lock: {it.get('slug')} ({vid})")
+            cleared += 1
+    return cleared
+
+
+def _fetch_channel_live_and_scheduled_titles(youtube, channel_id: str, max_results: int = 30) -> List[str]:
+    """Fetch recent titles directly from the channel's uploads playlist (includes public + scheduled + private; 1 quota unit)."""
+    if youtube is None:
+        return []
+    try:
+        ch = youtube.channels().list(part="contentDetails", id=channel_id).execute()
+        c_items = ch.get("items") or []
+        if not c_items:
+            return []
+        uploads_pl = c_items[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
+        if not uploads_pl:
+            return []
+        pl = youtube.playlistItems().list(part="snippet", playlistId=uploads_pl, maxResults=max_results).execute()
+        return [str(x.get("snippet", {}).get("title") or "") for x in (pl.get("items") or []) if x.get("snippet", {}).get("title")]
+    except Exception as exc:
+        print(f"[publish_queue] Warning: uploads playlist check failed: {exc}")
+        return _fetch_recent_yt_titles(youtube, channel_id)
+
+
 def _fetch_recent_yt_titles(youtube, channel_id: str) -> List[str]:
     try:
         resp = youtube.search().list(
@@ -199,7 +252,9 @@ def run_publish_queue(
             item["status"] = "approved"
             targets.append(item)
 
-    recent_yt_titles = [] if (dry_run or youtube is None) else _fetch_recent_yt_titles(youtube, DEFAULT_CHANNEL_ID)
+    if not dry_run and youtube is not None:
+        _sync_deleted_youtube_videos(youtube, items)
+    recent_yt_titles = [] if (dry_run or youtube is None) else _fetch_channel_live_and_scheduled_titles(youtube, DEFAULT_CHANNEL_ID)
     published_results: List[Dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="v33_pub_") as tmpdir:
