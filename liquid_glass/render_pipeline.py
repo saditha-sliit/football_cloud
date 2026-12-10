@@ -957,7 +957,7 @@ def _upload_youtube_private_and_set_thumbnail(
             "categoryId": "17",
         },
         "status": {
-            "privacyStatus": "private" if manifest.private_only else "public",
+            "privacyStatus": "public",
             "selfDeclaredMadeForKids": False,
         },
     }

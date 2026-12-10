@@ -169,7 +169,7 @@ class TimelineManifest:
     bpm: float = 120.00
     is_loop: bool = False
     voiced: bool = True
-    private_only: bool = True
+    private_only: bool = False
     bgm_file: str = "bgm_120bpm_tense.wav"
     bgm_gain_db: float = -22.0
     bgm_mute_window_ms: Optional[List[int]] = None
@@ -432,7 +432,7 @@ def build_format1_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         elements=elements,
@@ -547,7 +547,7 @@ def build_format2_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         bgm_mute_window_ms=[4500, 4750],
@@ -714,7 +714,7 @@ def build_format3_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         elements=elements,
@@ -880,7 +880,7 @@ def build_format4_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         elements=elements,
@@ -1006,7 +1006,7 @@ def build_format5_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         elements=elements,
@@ -1114,7 +1114,7 @@ def build_format6_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bpm=clock["bpm"],
         is_loop=clock["is_loop"],
         voiced=clock["voiced"],
-        private_only=bool(raw.get("private_only", True)),
+        private_only=False,
         bgm_file=clock["bgm_file"],
         bgm_gain_db=clock["bgm_gain_db"],
         elements=elements,

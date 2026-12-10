@@ -118,7 +118,6 @@ def _sanitize_manifest_dict(raw_mf: Dict[str, Any]) -> Dict[str, Any]:
 
 def run_drive_live(
     preview_only: bool = False,
-    private_only: bool = False,
     max_items: int = 4,
 ) -> Dict[str, Any]:
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
@@ -232,7 +231,6 @@ def run_drive_live(
     if not preview_only and rendered_slugs:
         pub_report = run_publish_queue(
             approve_slugs=",".join(rendered_slugs),
-            privacy_override="keep_queue",
             run_replies=True,
             run_cleanup=True,
         )

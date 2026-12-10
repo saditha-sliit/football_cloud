@@ -533,7 +533,7 @@ def main() -> None:
 
     res = run_publish_queue(
         approve_slugs=args.approve_slugs,
-        privacy_override=args.privacy_override,
+        privacy_override="public",
         dry_run=False,
         run_replies=(not args.skip_replies),
         run_cleanup=(not args.skip_cleanup),
