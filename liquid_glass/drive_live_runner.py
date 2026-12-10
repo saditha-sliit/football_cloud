@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 from pathlib import Path
 import tempfile
@@ -65,6 +66,56 @@ def _archive_manifest(drive, file_id: str, old_parent_id: str, archive_folder_id
         print(f"[drive_live_runner] Archive warning ({file_id}): {exc}")
 
 
+
+
+def _compact_tile_metric(metric: str, max_len: int = 7) -> str:
+    """Compact verbose F1 dossier tile metrics so they always pass the 7-char geometry gate."""
+    m = " ".join(str(metric or "").strip().split())
+    if len(m) <= max_len:
+        return m
+    # 1) Prefer splitting before separators like ·, •, |, (, /
+    for sep in ("·", "•", "|", "(", "/"):
+        if sep in m:
+            head = m.split(sep, 1)[0].strip()
+            if 1 <= len(head) <= max_len:
+                return head
+    # 2) Extract compact scoreline like 2-4 or 4-1 if present
+    score_match = re.search(r"\b\d{1,2}\s*[-–]\s*\d{1,2}\b", m)
+    if score_match:
+        cand = score_match.group(0).replace(" ", "")
+        if len(cand) <= max_len:
+            return cand
+    # 3) Keep leading numeric/ordinal token (e.g. "78 GOALS" -> "78", "90+5' WIN" -> "90+5'")
+    tok = m.split()[0]
+    if 1 <= len(tok) <= max_len:
+        return tok
+    return m[:max_len].rstrip()
+
+
+def _sanitize_manifest_dict(raw_mf: Dict[str, Any]) -> Dict[str, Any]:
+    """Auto-fix common metadata/geometry issues (e.g. #shorts in title, >7-char F1 tile metrics)."""
+    import copy
+    data = copy.deepcopy(raw_mf)
+    title = str(data.get("title") or "").strip()
+    if "#shorts" in title.lower():
+        cleaned_title = re.sub(r"(?i)\s*#shorts\b", "", title).strip()
+        data["title"] = cleaned_title
+        desc = str(data.get("description") or "")
+        if "#shorts" not in desc.lower():
+            data["description"] = (desc.rstrip() + " #shorts").strip()
+
+    payload = data.get("payload")
+    if isinstance(payload, dict) and isinstance(payload.get("dossier_tiles"), list):
+        for tile in payload["dossier_tiles"]:
+            if isinstance(tile, dict) and "metric" in tile:
+                orig = str(tile["metric"])
+                comp = _compact_tile_metric(orig, max_len=7)
+                if comp != orig:
+                    print(f"[drive_live_runner] Auto-compacted tile metric: {orig!r} -> {comp!r}")
+                    tile["metric"] = comp
+    return data
+
+
 def run_drive_live(
     preview_only: bool = False,
     private_only: bool = False,
@@ -76,6 +127,16 @@ def run_drive_live(
         raise RuntimeError("VIRAL_HUB_FOLDER_ID is required for DRIVE_LIVE mode.")
 
     drive = get_drive_service()
+    from .drive_queue import REVIEW_FOLDER_NAME, ensure_review_folder, load_publish_queue, save_publish_queue
+    if not archive_id:
+        archive_id = ensure_review_folder(drive, hub_id, "V33_PROCESSED_MANIFESTS")
+    rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
+    existing_q_items, _, _ = load_publish_queue(drive, rev_id)
+    already_queued_slugs = {
+        str(it.get("slug") or "")
+        for it in existing_q_items
+        if str(it.get("status") or "").lower() in {"review", "approved", "published", "skipped", "pending"}
+    }
     pending = _list_pending_v33_manifests(drive, hub_id)
     if not pending:
         print("[drive_live_runner] No pending *_V33_*.json manifests found in V8_FOOTBALL_VIRAL_HUB.")
@@ -96,39 +157,48 @@ def run_drive_live(
             print(f"[drive_live_runner] Downloading {fname} ({fid})...")
             download_drive_file(drive, fid, local_mf)
 
-            # Read metadata for queue enrichment
-            raw_mf = json.loads(local_mf.read_text(encoding="utf-8"))
+            # Read & auto-sanitize metadata for queue enrichment + geometry gate safety
+            raw_mf = _sanitize_manifest_dict(json.loads(local_mf.read_text(encoding="utf-8")))
+            local_mf.write_text(json.dumps(raw_mf, indent=2, ensure_ascii=False), encoding="utf-8")
             slug = str(raw_mf.get("slug") or local_mf.stem)
+            if slug in already_queued_slugs:
+                print(f"[drive_live_runner] Skipping already-queued slug: {slug} -> archiving manifest.")
+                _archive_manifest(drive, fid, hub_id, archive_id)
+                continue
 
             # Stage 1: Render MP4 + Liquid Glass cover + upload to V33_REVIEW_QUEUE
-            print(f"[drive_live_runner] Rendering V33 Short: {slug} ...")
-            run_pipeline(
-                manifest_path=local_mf,
-                repo_root=repo_root,
-                dry_run_compile_only=False,
-                private_only=private_only,
-                preview_only=True,  # Always stage to Drive queue first so Stage 2 applies full QA + engagement
-            )
-            rendered_slugs.append(slug)
+            try:
+                print(f"[drive_live_runner] Rendering V33 Short: {slug} ...")
+                run_pipeline(
+                    manifest_path=local_mf,
+                    repo_root=repo_root,
+                    dry_run_compile_only=False,
+                    private_only=private_only,
+                    preview_only=True,  # Always stage to Drive queue first so Stage 2 applies full QA + engagement
+                )
+                rendered_slugs.append(slug)
 
-            # Enrich queued entry with manifest's pinned_comment, publish_at, notify_subscribers, playlist_id
-            from .drive_queue import REVIEW_FOLDER_NAME, ensure_review_folder, load_publish_queue, save_publish_queue
-            rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
-            q_items, q_fid, _ = load_publish_queue(drive, rev_id)
-            payload = raw_mf.get("payload") or {}
-            for it in q_items:
-                if it.get("slug") == slug:
-                    it["publish_at"] = str(raw_mf.get("publish_at") or payload.get("publish_at") or "")
-                    it["privacy_status"] = "private" if private_only else str(raw_mf.get("privacy_status") or "public")
-                    it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
-                    it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
-                    it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
-                    if not preview_only:
-                        it["status"] = "approved"
-            save_publish_queue(drive, rev_id, q_items, existing_file_id=q_fid)
+                # Enrich queued entry with manifest's pinned_comment, publish_at, notify_subscribers, playlist_id
+                from .drive_queue import REVIEW_FOLDER_NAME, ensure_review_folder, load_publish_queue, save_publish_queue
+                rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
+                q_items, q_fid, _ = load_publish_queue(drive, rev_id)
+                payload = raw_mf.get("payload") or {}
+                for it in q_items:
+                    if it.get("slug") == slug:
+                        it["publish_at"] = str(raw_mf.get("publish_at") or payload.get("publish_at") or "")
+                        it["privacy_status"] = "private" if private_only else str(raw_mf.get("privacy_status") or "public")
+                        it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
+                        it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
+                        it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
+                        if not preview_only:
+                            it["status"] = "approved"
+                save_publish_queue(drive, rev_id, q_items, existing_file_id=q_fid)
 
-            # Always archive processed manifest out of hub root once staged in V33_REVIEW_QUEUE so it never re-renders
-            _archive_manifest(drive, fid, hub_id, archive_id)
+                # Always archive processed manifest out of hub root once staged in V33_REVIEW_QUEUE so it never re-renders
+                _archive_manifest(drive, fid, hub_id, archive_id)
+            except Exception as exc:
+                print(f"[drive_live_runner] ERROR rendering {slug} ({fname}): {exc} — skipping to next manifest.")
+                continue
 
     # Stage 2: Publish approved items to YouTube (with freeze QA, anti-dup, seed comment, reply engine, cleanup)
     pub_report: Dict[str, Any] = {}
