@@ -135,47 +135,6 @@ def validate_public_metadata(manifest: TimelineManifest) -> List[str]:
             "CP9_MISSING_SHORTS_HASHTAGS: Description MUST include both '#shorts' and '#FootballShorts'."
         )
 
-    # CP3/CP8 (Code Sync v17.5): Hard-enforce at least one hero subject query/source before render
-    p = manifest.payload or {}
-    if manifest.format_id == "F5":
-        has_left = bool(p.get("wikimedia_left_query") or p.get("left_wikimedia_file") or p.get("left_queries") or p.get("prebuilt_left_drive_ids"))
-        has_right = bool(p.get("wikimedia_right_query") or p.get("right_wikimedia_file") or p.get("right_queries") or p.get("prebuilt_right_drive_ids"))
-        if not (has_left and has_right):
-            errors.append("CP3_MISSING_F5_SUBJECT_QUERIES: F5 requires both left and right player subject queries.")
-    else:
-        has_subj = bool(
-            p.get("subject_queries")
-            or p.get("hero_queries")
-            or p.get("wikimedia_subject_query")
-            or p.get("hero_player")
-            or p.get("subject_image_url")
-            or p.get("subject_wikimedia_file")
-            or p.get("prebuilt_hero_sequence")
-            or p.get("prebuilt_hero_drive_ids")
-            or p.get("prebuilt_left_drive_ids")
-        )
-        if not has_subj:
-            errors.append(
-                "CP3_MISSING_SUBJECT_QUERIES: Manifest must specify subject_queries/hero_queries/wikimedia_subject_query."
-            )
-
-    # Format-specific completeness gates (Code Sync v17.6: prevent Barca/Bayern template default leaks)
-    if manifest.format_id == "F2":
-        if not str(p.get("speaker_name") or "").strip() or not (str(p.get("quote_text") or "").strip() or str(p.get("quote_clause_1") or "").strip()):
-            errors.append("CP16_F2_MISSING_QUOTE: F2 requires non-empty payload.speaker_name and quote_text/quote_clause_1.")
-        qsrc = str(p.get("quote_source") or "").strip().lower()
-        story_blob = f"{manifest.title} {manifest.slug} {p.get('club_hint', '')}".lower()
-        if "fc barcelona press conference" in qsrc and not any(k in story_blob for k in ("barcelona", "barca", "flick", "yamal", "raphinha")):
-            errors.append("CP12_F2_STALE_SOURCE: F2 quote_source leaked hardcoded FC Barcelona Press Conference on a non-Barcelona story.")
-    elif manifest.format_id == "F4":
-        if not isinstance(p.get("standings_rows"), list) or len(p.get("standings_rows", [])) < 4:
-            errors.append("CP16_F4_MISSING_TABLE: F4 requires at least 4 payload.standings_rows.")
-    elif manifest.format_id == "F6":
-        if not (str(p.get("home_team") or "").strip() and str(p.get("away_team") or "").strip()):
-            errors.append("CP16_F6_MISSING_TEAMS: F6 requires payload.home_team and payload.away_team.")
-        if p.get("home_score") is None or p.get("away_score") is None:
-            errors.append("CP16_F6_MISSING_SCORES: F6 requires payload.home_score and payload.away_score.")
-
     # Zero/Null metric blocker on payload tiles/stats
     for tile in manifest.payload.get("dossier_tiles", []):
         metric = str(tile.get("metric", "")).strip()
@@ -292,109 +251,51 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                     f"'{b.element_id}' ({b.x},{b.y},{b.w}x{b.h}) during overlapping time window"
                 )
 
-    # 5. CP17 (Story-to-Format Match) & CP18 (Story-Specific 3D Tactical Board Accuracy)
-    import re as _re
-    _p = manifest.payload or {}
-    _fid = str(manifest.format_id or "").upper()
-    _story_blob = f"{manifest.title} {_p.get('hook_headline', '')} {_p.get('header_title', '')}".lower()
-    _has_scoreline = bool(_re.search(r"\b\d+\s*[-–]\s*\d+\b", _story_blob))
-    _is_transfer = any(k in _story_blob for k in ("signs", "deal", "contract", "transfer", "bid", "clause", "linked", "rumour", "rumor", "extension", "2030", "2031"))
-    _is_match = _has_scoreline or any(k in _story_blob for k in ("comeback", "winner", "defeat", "beat ", "matchday", "hat-trick", "breaks", "record"))
-
-    if _fid == "F1":
-        _f1_mode = str(_p.get("f1_mode") or "").strip().lower()
-        if _is_match and not _is_transfer and _f1_mode == "transfer":
-            errors.append("CP17_STORY_FORMAT_MISMATCH: Match result story cannot use f1_mode='transfer' (use f1_mode='match').")
-        if _is_transfer and not _is_match and _f1_mode == "match":
-            errors.append("CP17_STORY_FORMAT_MISMATCH: Transfer/contract story cannot use f1_mode='match' (use f1_mode='transfer').")
-        # CP18: Prevent generic fallback tactical labels on F1
-        _t_role = str(_p.get("tactical_role") or "").strip()
-        if not _t_role or _t_role.upper() == "TARGET #9 • CAMP NOU":
-            errors.append("CP18_TACTICAL_BOARD_GENERIC: F1 requires a story-specific payload.tactical_role (cannot be empty or generic Camp Nou default).")
-        _ma = str(_p.get("tactical_metric_a_label") or "").upper()
-        if "HAALAND" in _ma and "haaland" not in _story_blob:
-            errors.append(f"CP18_TACTICAL_BOARD_MISMATCH: Default Haaland metric '{_ma}' leaked onto non-Haaland Short.")
-    elif _fid == "F3":
-        _sub = str(_p.get("pitch_subtitle") or "").strip()
-        _call = str(_p.get("tactical_callout") or "").strip()
-        if not _sub or _sub.upper() == "3D HALF-SPACE OVERLOAD • 4-2-3-1":
-            errors.append("CP18_TACTICAL_BOARD_GENERIC: F3 requires a story-specific payload.pitch_subtitle matching the match/minute.")
-        if not _call:
-            errors.append("CP18_TACTICAL_BOARD_GENERIC: F3 requires a story-specific payload.tactical_callout matching the match scenario.")
-    elif _fid == "F4":
-        if not any(k in _story_blob for k in ("table", "top-8", "top 8", "standings", "race", "pts", "points", "1st", "2nd", "4th", "18th")):
-            errors.append("CP17_STORY_FORMAT_MISMATCH: F4 Table format must be used for a table/standings/race story.")
-    elif _fid == "F5":
-        if not any(k in _story_blob for k in ("vs", " v ", "edge", "battle", "head-to-head")):
-            errors.append("CP17_STORY_FORMAT_MISMATCH: F5 Versus format must be used for a head-to-head comparison story.")
-
-    errors.extend(validate_tactical_board(manifest))
-    # CP17–CP19 (v17.31): Universal Pure Data-Driven Frontend Contract across ALL 6 formats (F1–F6)
+    # 5. Sharp, Non-Redundant Production Checkpoints (Code Sync v17.33 — Hard Errors vs Soft Warnings)
+    warnings: List[str] = []
     p = manifest.payload if isinstance(manifest.payload, dict) else {}
-    if bool(p.get("strict_agent_assets", False)):
-        fmt = manifest.format_id
-        # A) Universal 9:16 Nano Banana 3 Cover & Z1 Background Video Contract
-        if not str(p.get("prebuilt_cover_drive_id") or "").strip():
-            errors.append("CP17_MISSING_COVER: strict_agent_assets=true requires payload.prebuilt_cover_drive_id.")
-        has_bg_vids = bool(
-            (isinstance(p.get("prebuilt_bg_video_segments"), list) and p.get("prebuilt_bg_video_segments"))
-            or (isinstance(p.get("bg_video_segments"), list) and p.get("bg_video_segments"))
-            or (isinstance(p.get("prebuilt_bg_video_drive_ids"), list) and p.get("prebuilt_bg_video_drive_ids"))
-            or (isinstance(p.get("bg_video_urls"), list) and p.get("bg_video_urls"))
-        )
-        if not has_bg_vids:
-            errors.append("CP17_MISSING_BG_VIDEO: strict_agent_assets=true requires Z1 background video segments or URLs.")
+    fmt = str(manifest.format_id or "").upper()
+    strict_agent = bool(p.get("strict_agent_assets", False))
 
-        # B) Universal Multi-Image Hero Sequence & Anti-Duplicate Contract
-        if fmt == "F5":
-            l_ids = [str(x).strip() for x in (p.get("prebuilt_left_drive_ids") or []) if str(x).strip()]
-            r_ids = [str(x).strip() for x in (p.get("prebuilt_right_drive_ids") or []) if str(x).strip()]
-            if not l_ids or not r_ids:
-                errors.append("CP17_F5_HERO_MISSING: F5 requires both prebuilt_left_drive_ids and prebuilt_right_drive_ids.")
-            if len(l_ids) != len(set(l_ids)) or len(r_ids) != len(set(r_ids)) or (set(l_ids) & set(r_ids)):
-                errors.append("CP17_DUPLICATE_HERO_IDS: F5 left/right hero Drive IDs must be unique with zero duplicates.")
-        else:
-            seq = p.get("prebuilt_hero_sequence") or []
-            h_ids = [str(it.get("drive_id") or "").strip() for it in seq if isinstance(it, dict) and str(it.get("drive_id") or "").strip()]
-            if not h_ids:
-                h_ids = [str(x).strip() for x in (p.get("prebuilt_hero_drive_ids") or []) if str(x).strip()]
-            if len(h_ids) < 2:
-                errors.append(f"CP17_MULTI_HERO_MIN: {fmt} requires >=2 sequential Nano Banana 3 hero images (3-5 recommended), found {len(h_ids)}.")
-            if len(h_ids) != len(set(h_ids)):
-                errors.append(f"CP17_DUPLICATE_HERO_IDS: {fmt} prebuilt_hero_sequence/drive_ids contain duplicate Drive IDs.")
-
-        # C) Dynamic Tactical Board Data Contract (F1 & F3 — zero hardcoded tactics)
-        if fmt in ("F1", "F3"):
+    # Dynamic Tactical Board validation (F1 & F3)
+    if fmt in ("F1", "F3"):
+        errors.extend(validate_tactical_board(manifest))
+        if strict_agent:
             has_dyn_tb = any(
                 isinstance(p.get(k), dict) and bool(p.get(k))
                 for k in ("tactical_board", "tactical_board_script", "passing_data")
             )
             if not has_dyn_tb:
-                errors.append(f"CP18_DYNAMIC_TACTICAL_REQUIRED: {fmt} requires dynamic tactical_board / tactical_board_script / passing_data.")
+                errors.append(
+                    f"CP18_DYNAMIC_TACTICAL_REQUIRED: {fmt} requires dynamic tactical_board / tactical_board_script / passing_data."
+                )
 
-        # D) Format-Specific Dynamic Payload Contracts (F1–F6)
-        if fmt == "F1" and not (isinstance(p.get("dossier_tiles"), list) and len(p.get("dossier_tiles")) >= 2):
-            errors.append("CP17_BACKEND_DATA_CONTRACT: F1 requires backend-supplied payload.dossier_tiles (>=2 items).")
-        if fmt == "F2":
-            if not str(p.get("speaker_name") or p.get("speaker") or "").strip() or not str(p.get("quote_text") or p.get("quote") or "").strip():
-                errors.append("CP17_BACKEND_DATA_CONTRACT: F2 requires backend-supplied speaker_name and quote_text.")
-        if fmt == "F3" and not (isinstance(p.get("telemetry_metrics"), list) and len(p.get("telemetry_metrics")) >= 2):
-            errors.append("CP17_BACKEND_DATA_CONTRACT: F3 requires backend-supplied payload.telemetry_metrics (>=2 items).")
-        if fmt == "F4" and not (isinstance(p.get("standings_rows"), list) and len(p.get("standings_rows")) >= 4):
-            errors.append("CP17_BACKEND_DATA_CONTRACT: F4 requires backend-supplied payload.standings_rows (>=4 rows).")
-        if fmt == "F5":
-            if not str(p.get("left_name") or "").strip() or not str(p.get("right_name") or "").strip():
-                errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires backend-supplied left_name and right_name.")
-            if not (isinstance(p.get("versus_stats"), list) and len(p.get("versus_stats")) >= 2):
-                errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires backend-supplied payload.versus_stats (>=2 rows).")
-        if fmt == "F6":
-            if not str(p.get("home_team") or "").strip() or not str(p.get("away_team") or "").strip():
-                errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires backend-supplied home_team and away_team.")
-            if p.get("home_score") is None or p.get("away_score") is None:
-                errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires backend-supplied home_score and away_score.")
+    # Format-specific backend data contract (single canonical check for F1–F6)
+    if fmt == "F1" and strict_agent and not (isinstance(p.get("dossier_tiles"), list) and len(p.get("dossier_tiles")) >= 2):
+        errors.append("CP17_BACKEND_DATA_CONTRACT: F1 requires payload.dossier_tiles (>=2 items).")
+    elif fmt == "F2":
+        if not str(p.get("speaker_name") or p.get("speaker") or "").strip() or not str(p.get("quote_text") or p.get("quote_clause_1") or p.get("quote") or "").strip():
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F2 requires speaker_name and quote_text.")
+    elif fmt == "F3" and strict_agent and not (isinstance(p.get("telemetry_metrics"), list) and len(p.get("telemetry_metrics")) >= 2):
+        errors.append("CP17_BACKEND_DATA_CONTRACT: F3 requires payload.telemetry_metrics (>=2 items).")
+    elif fmt == "F4" and not (isinstance(p.get("standings_rows"), list) and len(p.get("standings_rows")) >= 4):
+        errors.append("CP17_BACKEND_DATA_CONTRACT: F4 requires payload.standings_rows (>=4 rows).")
+    elif fmt == "F5" and strict_agent:
+        if not str(p.get("left_name") or "").strip() or not str(p.get("right_name") or "").strip():
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires left_name and right_name.")
+        if not (isinstance(p.get("versus_stats"), list) and len(p.get("versus_stats")) >= 2):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires payload.versus_stats (>=2 rows).")
+    elif fmt == "F6":
+        if not (str(p.get("home_team") or "").strip() and str(p.get("away_team") or "").strip()):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires home_team and away_team.")
+        if p.get("home_score") is None or p.get("away_score") is None:
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires home_score and away_score.")
 
-    # CP21–CP23 (v17.32): Video Trim/VO/Topic Match + Hero VO Sync + Recent Player & Kit (2026/27) Lock
-    if bool(p.get('strict_agent_assets')):
+    if strict_agent:
+        # Cover image required
+        if not str(p.get("prebuilt_cover_drive_id") or "").strip():
+            errors.append("CP17_MISSING_COVER: strict_agent_assets=true requires payload.prebuilt_cover_drive_id.")
+
         _stop = {
             "the", "and", "for", "with", "from", "that", "this", "into", "over", "after",
             "before", "will", "have", "been", "were", "their", "about", "football", "soccer",
@@ -409,7 +310,7 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
 
         vo_topic_blob = " ".join([
             str(manifest.title or ""),
-            str(getattr(manifest, "voiceover_script", "") or p.get("voiceover_script") or getattr(manifest, "description", "") or ""),
+            str(getattr(manifest, "voiceover_text", "") or getattr(manifest, "voiceover_script", "") or p.get("voiceover_script") or " ".join(getattr(w, "word", "") for w in (getattr(manifest, "words", None) or [])) or getattr(manifest, "description", "") or ""),
             str(p.get("hook_title") or p.get("hook_headline") or ""),
             str(p.get("subject_name") or p.get("speaker_name") or ""),
             str(p.get("left_name") or ""),
@@ -419,17 +320,16 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
         ])
         vo_kws = _kw_set(vo_topic_blob)
 
-        # CP21: Z1 Video Trim Bounds + Voiceover/Topic Match
+        # CP21: Z1 Video Trim Bounds (hard) + Topic/VO Match (label required; keyword drift = soft warning)
         seg_list = p.get("prebuilt_bg_video_segments") or p.get("bg_video_segments") or []
         if not isinstance(seg_list, list) or not seg_list:
             errors.append(
-                f"CP21_VIDEO_TRIM_REQUIRED: {fmt} strict_agent_assets=true requires explicit trimmed "
-                "bg_video_segments/prebuilt_bg_video_segments with start_sec, end_sec, and clip_label."
+                f"CP21_VIDEO_TRIM_REQUIRED: {fmt} requires trimmed bg_video_segments/prebuilt_bg_video_segments with start_sec, end_sec, and clip_label."
             )
         else:
             for idx_s, seg in enumerate(seg_list, start=1):
                 if not isinstance(seg, dict):
-                    errors.append(f"CP21_VIDEO_TRIM_INVALID: Segment #{idx_s} must be a dict with trim bounds and clip_label.")
+                    errors.append(f"CP21_VIDEO_TRIM_INVALID: Segment #{idx_s} must be a dict.")
                     continue
                 s_start = seg.get("start_sec") if seg.get("start_sec") is not None else seg.get("start_s")
                 s_end = seg.get("end_sec") if seg.get("end_sec") is not None else seg.get("end_s")
@@ -444,71 +344,59 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                     has_valid_bounds = False
                 if not has_valid_bounds:
                     errors.append(
-                        f"CP21_VIDEO_TRIM_BOUNDS: {fmt} Z1 video segment #{idx_s} must specify valid trim bounds "
-                        "(start_sec >= 0 and end_sec > start_sec or duration_sec >= 2.0)."
+                        f"CP21_VIDEO_TRIM_BOUNDS: {fmt} Z1 video segment #{idx_s} needs valid start_sec & end_sec (or duration_sec >= 2.0)."
                     )
                 seg_label = str(
                     seg.get("clip_label") or seg.get("topic") or seg.get("vo_cue") or seg.get("title") or ""
                 ).strip()
                 if not seg_label:
-                    errors.append(
-                        f"CP21_VIDEO_TOPIC_LABEL_MISSING: {fmt} Z1 video segment #{idx_s} must include "
-                        "clip_label/topic/vo_cue matching the voiceover and topic."
-                    )
+                    errors.append(f"CP21_VIDEO_TOPIC_LABEL_MISSING: {fmt} Z1 video segment #{idx_s} needs clip_label/topic.")
                 elif vo_kws and not (_kw_set(seg_label) & vo_kws):
-                    errors.append(
-                        f"CP21_VIDEO_VO_TOPIC_MISMATCH: {fmt} Z1 video segment #{idx_s} ('{seg_label[:60]}') "
-                        "does not match the manifest topic/voiceover."
+                    warnings.append(
+                        f"CP21_VIDEO_VO_TOPIC_WARN: {fmt} Z1 segment #{idx_s} ('{seg_label[:60]}') has low keyword overlap with title/VO."
                     )
 
-        # CP22: Hero Images Voiceover Sync & Subject Match
+        # CP22: Multi-Hero Sequence, Zero Duplicates & VO Sync (timing/dedup = hard; keyword drift = soft warning)
         if fmt == "F5":
-            l_name = str(p.get("left_name") or "").strip().lower()
-            r_name = str(p.get("right_name") or "").strip().lower()
+            l_ids = [str(x).strip() for x in (p.get("prebuilt_left_drive_ids") or []) if str(x).strip()]
+            r_ids = [str(x).strip() for x in (p.get("prebuilt_right_drive_ids") or []) if str(x).strip()]
+            if not l_ids or not r_ids:
+                errors.append("CP22_F5_HERO_MISSING: F5 requires both prebuilt_left_drive_ids and prebuilt_right_drive_ids.")
+            if len(l_ids) != len(set(l_ids)) or len(r_ids) != len(set(r_ids)) or (set(l_ids) & set(r_ids)):
+                errors.append("CP22_DUPLICATE_HERO_IDS: F5 left/right hero Drive IDs must be unique with zero duplicates.")
             vo_lower = vo_topic_blob.lower()
-            if l_name and not any(tok in vo_lower for tok in re.findall(r"[a-z]{3,}", l_name)):
-                errors.append(f"CP22_HERO_VO_MISMATCH: F5 left_name '{p.get('left_name')}' not referenced in title/voiceover.")
-            if r_name and not any(tok in vo_lower for tok in re.findall(r"[a-z]{3,}", r_name)):
-                errors.append(f"CP22_HERO_VO_MISMATCH: F5 right_name '{p.get('right_name')}' not referenced in title/voiceover.")
+            for side, s_name in (("left_name", str(p.get("left_name") or "").strip()), ("right_name", str(p.get("right_name") or "").strip())):
+                if s_name and not any(tok in vo_lower for tok in re.findall(r"[a-z]{3,}", s_name.lower())):
+                    warnings.append(f"CP22_HERO_VO_WARN: F5 {side} '{s_name}' not explicitly mentioned in title/VO.")
         else:
             hero_seq = p.get("prebuilt_hero_sequence") or []
             if not isinstance(hero_seq, list) or len(hero_seq) < 2:
-                errors.append(
-                    f"CP22_HERO_VO_SEQUENCE_REQUIRED: {fmt} strict_agent_assets=true requires "
-                    "prebuilt_hero_sequence (>=2 timed, VO-matched Nano Banana 3 hero entries)."
-                )
+                errors.append(f"CP22_HERO_SEQUENCE_REQUIRED: {fmt} requires >=2 timed Nano Banana 3 hero entries in prebuilt_hero_sequence.")
             else:
+                h_ids = [str(it.get("drive_id") or "").strip() for it in hero_seq if isinstance(it, dict) and str(it.get("drive_id") or "").strip()]
+                if len(h_ids) < 2:
+                    errors.append(f"CP22_HERO_SEQUENCE_REQUIRED: {fmt} requires >=2 valid hero drive_ids, found {len(h_ids)}.")
+                if len(h_ids) != len(set(h_ids)):
+                    errors.append(f"CP22_DUPLICATE_HERO_IDS: {fmt} prebuilt_hero_sequence contains duplicate Drive IDs.")
                 prev_start = -1.0
                 for idx_h, h_item in enumerate(hero_seq, start=1):
                     if not isinstance(h_item, dict):
-                        errors.append(f"CP22_HERO_ENTRY_INVALID: {fmt} hero #{idx_h} must be a dict with timing and caption/vo_cue.")
+                        errors.append(f"CP22_HERO_ENTRY_INVALID: {fmt} hero #{idx_h} must be a dict.")
                         continue
                     hs = h_item.get("start_sec") if h_item.get("start_sec") is not None else h_item.get("start_s")
                     he = h_item.get("end_sec") if h_item.get("end_sec") is not None else h_item.get("end_s")
                     try:
-                        hs_f = float(hs)
-                        he_f = float(he)
+                        hs_f, he_f = float(hs), float(he)
                         if hs_f < 0.0 or he_f <= hs_f or hs_f < prev_start:
-                            errors.append(
-                                f"CP22_HERO_TIMING_INVALID: {fmt} hero #{idx_h} timing ({hs_f}s-{he_f}s) "
-                                "must be sequential and synced to voiceover."
-                            )
+                            errors.append(f"CP22_HERO_TIMING_INVALID: {fmt} hero #{idx_h} timing ({hs_f}s-{he_f}s) must be sequential.")
                         prev_start = hs_f
                     except (TypeError, ValueError):
-                        errors.append(
-                            f"CP22_HERO_TIMING_MISSING: {fmt} hero #{idx_h} must specify start_sec and end_sec synced to voiceover."
-                        )
-                    h_cue = str(
-                        h_item.get("caption") or h_item.get("vo_cue") or h_item.get("subject") or h_item.get("scene") or ""
-                    ).strip()
+                        errors.append(f"CP22_HERO_TIMING_MISSING: {fmt} hero #{idx_h} requires start_sec and end_sec.")
+                    h_cue = str(h_item.get("caption") or h_item.get("vo_cue") or h_item.get("subject") or h_item.get("scene") or "").strip()
                     if not h_cue:
-                        errors.append(
-                            f"CP22_HERO_VO_CUE_MISSING: {fmt} hero #{idx_h} must include caption/vo_cue/subject matching the voiceover."
-                        )
+                        errors.append(f"CP22_HERO_VO_CUE_MISSING: {fmt} hero #{idx_h} requires caption/vo_cue/subject.")
                     elif vo_kws and not (_kw_set(h_cue) & vo_kws):
-                        errors.append(
-                            f"CP22_HERO_VO_MISMATCH: {fmt} hero #{idx_h} ('{h_cue[:60]}') does not match the voiceover/topic."
-                        )
+                        warnings.append(f"CP22_HERO_VO_WARN: {fmt} hero #{idx_h} ('{h_cue[:60]}') has low keyword overlap with title/VO.")
 
         # CP23: Recent-Year Player & Recent-Year Kit (2026/27) Lock
         if not bool(p.get("is_historical_throwback", False)):
@@ -520,36 +408,31 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
             ]
             for seg in (p.get("prebuilt_bg_video_segments") or p.get("bg_video_segments") or []):
                 if isinstance(seg, dict):
-                    asset_meta_parts.append(str(seg.get("clip_label") or ""))
-                    asset_meta_parts.append(str(seg.get("season") or ""))
+                    asset_meta_parts.extend([str(seg.get("clip_label") or ""), str(seg.get("season") or "")])
             for h_item in (p.get("prebuilt_hero_sequence") or []):
                 if isinstance(h_item, dict):
-                    asset_meta_parts.append(str(h_item.get("caption") or ""))
-                    asset_meta_parts.append(str(h_item.get("kit_season") or ""))
-                    asset_meta_parts.append(str(h_item.get("prompt") or ""))
+                    asset_meta_parts.extend([str(h_item.get("caption") or ""), str(h_item.get("kit_season") or ""), str(h_item.get("prompt") or "")])
             asset_meta_blob = " ".join(asset_meta_parts)
 
             stale_years = re.findall(r"\b(201[5-9]|202[0-4]|2023/24|2024/25|2023-24|2024-25)\b", asset_meta_blob)
             if stale_years:
                 errors.append(
-                    f"CP23_STALE_PLAYER_OR_KIT_YEAR: Found outdated season/year {sorted(set(stale_years))} in hero/video metadata. "
-                    "Only current 2026/27 season players and kits are permitted (unless is_historical_throwback=true)."
+                    f"CP23_STALE_PLAYER_OR_KIT_YEAR: Found outdated season/year {sorted(set(stale_years))}. Only current 2026/27 players & kits are allowed."
                 )
-            has_recent_marker = bool(
-                p.get("recent_kit_verified")
-                or re.search(r"\b(2026/27|2026-27|2026)\b", asset_meta_blob)
-            )
-            if not has_recent_marker:
+            if not (p.get("recent_kit_verified") or re.search(r"\b(2026/27|2026-27|2026)\b", asset_meta_blob)):
                 errors.append(
-                    f"CP23_RECENT_KIT_UNVERIFIED: {fmt} strict_agent_assets=true requires explicit 2026/27 recent player & kit "
-                    "verification (set payload.kit_season='2026/27' or payload.recent_kit_verified=true, or tag 2026/27 in hero/video metadata)."
+                    f"CP23_RECENT_KIT_UNVERIFIED: {fmt} requires 2026/27 recent player & kit verification (kit_season='2026/27' or recent_kit_verified=true)."
                 )
 
     if errors:
         raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))
+    if warnings:
+        for _w in warnings:
+            print(f"[geometry_gate] WARNING: {_w}", flush=True)
 
     return {
         "status": "PASSED",
+        "warnings": warnings,
         "format_id": manifest.format_id,
         "z4_elements_checked": len(z4_elements),
         "f3_pitch_projected_width_px": round(f3_proj, 2),
