@@ -741,8 +741,11 @@ def fetch_match_background_videos(
                 break
             if isinstance(entry, dict):
                 v_url = str(entry.get("url") or "").strip()
-                v_start = float(entry.get("start_sec") or 3.0)
-                v_dur = float(entry.get("duration_sec") or clip_sec)
+                v_start = float(entry.get("start_sec") if entry.get("start_sec") is not None else 3.0)
+                if entry.get("end_sec") is not None:
+                    v_dur = max(2.0, float(entry["end_sec"]) - v_start)
+                else:
+                    v_dur = float(entry.get("duration_sec") or clip_sec)
             else:
                 v_url = str(entry or "").strip()
                 v_start = 3.0

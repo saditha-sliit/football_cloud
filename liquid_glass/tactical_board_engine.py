@@ -253,6 +253,8 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
     """Resolve a 100% story-specific, zero-overlap TacticalBoardSpec from any manifest."""
     p = manifest.payload or {}
     tb = p.get("tactical_board") if isinstance(p.get("tactical_board"), dict) else {}
+    if not tb and isinstance(p.get("tactical_board_script"), dict):
+        tb = p.get("tactical_board_script")
 
     blob = " ".join([
         str(manifest.slug or ""),
@@ -453,9 +455,24 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
         decoy_path=str(tb.get("decoy_path") or cfg["decoy"]),
         pass_path=str(tb.get("pass_path") or cfg["pass"]),
         arc_path=str(tb.get("arc_path") or cfg["arc"]),
-        lbl_1=cfg["l1"],
-        lbl_2=cfg["l2"],
-        lbl_3=cfg["l3"],
+        lbl_1=(
+            (int(tb["lbl_1"]["x"]), int(tb["lbl_1"]["y"]), str(tb["lbl_1"].get("label") or cfg["l1"][2])[:14].upper())
+            if isinstance(tb.get("lbl_1"), dict) and "x" in tb["lbl_1"] and "y" in tb["lbl_1"]
+            else (cfg["l1"][0], cfg["l1"][1], str(tb["lbl_1"])[:14].upper()) if isinstance(tb.get("lbl_1"), str) and tb.get("lbl_1").strip()
+            else cfg["l1"]
+        ),
+        lbl_2=(
+            (int(tb["lbl_2"]["x"]), int(tb["lbl_2"]["y"]), str(tb["lbl_2"].get("label") or cfg["l2"][2])[:14].upper())
+            if isinstance(tb.get("lbl_2"), dict) and "x" in tb["lbl_2"] and "y" in tb["lbl_2"]
+            else (cfg["l2"][0], cfg["l2"][1], str(tb["lbl_2"])[:14].upper()) if isinstance(tb.get("lbl_2"), str) and tb.get("lbl_2").strip()
+            else cfg["l2"]
+        ),
+        lbl_3=(
+            (int(tb["lbl_3"]["x"]), int(tb["lbl_3"]["y"]), str(tb["lbl_3"].get("label") or cfg["l3"][2])[:14].upper())
+            if isinstance(tb.get("lbl_3"), dict) and "x" in tb["lbl_3"] and "y" in tb["lbl_3"]
+            else (cfg["l3"][0], cfg["l3"][1], str(tb["lbl_3"])[:14].upper()) if isinstance(tb.get("lbl_3"), str) and tb.get("lbl_3").strip()
+            else cfg["l3"]
+        ),
         target_xy=tuple(tb["target_xy"]) if isinstance(tb.get("target_xy"), (list, tuple)) and len(tb["target_xy"]) == 2 else cfg["target"],
         target_label=str(tb.get("target_label") or cfg["target_label"]).strip().upper()[:16],
         defenders=defenders,

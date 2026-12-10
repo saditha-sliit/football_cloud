@@ -98,7 +98,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
     elif fmt == "F6":
         ht = str(p.get("home_team", "BAR"))[:3].upper()
         at = str(p.get("away_team", "BAY"))[:3].upper()
-        default_badge = f"{ht} {p.get('home_score', '4')} - {p.get('away_score', '1')} {at}"
+        default_badge = f"{ht} {p.get('home_score', '')} - {p.get('away_score', '')} {at}".strip()
         sub_telemetry = f"xG {p.get('home_xg', '3.12')} vs {p.get('away_xg', '1.08')}  •  FULL-TIME PULSE"
     else:
         default_badge = "LOTUS XI"

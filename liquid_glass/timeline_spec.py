@@ -291,7 +291,7 @@ def build_format1_timeline(raw: Dict[str, Any]) -> TimelineManifest:
             text_checks=[
                 {
                     "slot": "f1_caption_sample",
-                    "text": str(payload.get("caption_sample", "BARCA PUSHING FOR HAALAND")),
+                    "text": str(payload.get("caption_sample") or raw.get("title") or ""),
                     "font_family": "Inter",
                     "font_size": 38,
                     "inner_width": 744,
@@ -477,7 +477,7 @@ def build_format2_timeline(raw: Dict[str, Any]) -> TimelineManifest:
             text_checks=[
                 {
                     "slot": "header_title",
-                    "text": str(payload.get("header_title", "POST-MATCH PRESSER • DEC 2026")),
+                    "text": str(payload.get("header_title") or ""),
                     "font_family": "Barlow Condensed",
                     "font_size": 30,
                     "inner_width": 560,
@@ -561,8 +561,8 @@ def build_format3_timeline(raw: Dict[str, Any]) -> TimelineManifest:
     """Build exact 34,000 ms (120 BPM, 17 bars, voiced) Format 3 Broadcast AR Tactical Lens."""
     clock = FORMAT_CLOCK_REGISTRY["F3"]
     payload = raw.get("payload", {})
-    header_title = str(payload.get("header_title", "TACTICAL AR LENS"))
-    hook_text = str(payload.get("hook_headline", "WHY THIS HALF-SPACE TRAP WORKS"))
+    header_title = str(payload.get("header_title") or "")
+    hook_text = str(payload.get("hook_headline") or raw.get("title") or "")
 
     elements = [
         ElementBox(
@@ -1163,7 +1163,11 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
         "prebuilt_right_drive_ids",
         "prebuilt_cover_drive_id",
         "prebuilt_bg_video_drive_ids",
+        "prebuilt_hero_sequence",
         "bg_video_urls",
+        "bg_video_segments",
+        "tactical_board",
+        "tactical_board_script",
     )
     for k in hoist_keys:
         if k in norm and norm[k] and not payload.get(k):

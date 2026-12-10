@@ -326,6 +326,25 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
             errors.append("CP17_STORY_FORMAT_MISMATCH: F5 Versus format must be used for a head-to-head comparison story.")
 
     errors.extend(validate_tactical_board(manifest))
+    # CP17 (v17.21): Pure Data-Driven Frontend Contract — fail closed if backend omitted required dynamic data
+    p = manifest.payload if isinstance(manifest.payload, dict) else {}
+    if bool(p.get("strict_agent_assets", False)):
+        fmt = manifest.format_id
+        if fmt == "F3" and not (isinstance(p.get("telemetry_metrics"), list) and len(p.get("telemetry_metrics")) >= 2):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F3 requires backend-supplied payload.telemetry_metrics (>=2 items).")
+        if fmt == "F4" and not (isinstance(p.get("standings_rows"), list) and len(p.get("standings_rows")) >= 4):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F4 requires backend-supplied payload.standings_rows (>=4 rows).")
+        if fmt == "F5":
+            if not str(p.get("left_name") or "").strip() or not str(p.get("right_name") or "").strip():
+                errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires backend-supplied left_name and right_name.")
+            if not (isinstance(p.get("versus_stats"), list) and len(p.get("versus_stats")) >= 2):
+                errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires backend-supplied payload.versus_stats (>=2 rows).")
+        if fmt == "F6":
+            if not str(p.get("home_team") or "").strip() or not str(p.get("away_team") or "").strip():
+                errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires backend-supplied home_team and away_team.")
+            if p.get("home_score") is None or p.get("away_score") is None:
+                errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires backend-supplied home_score and away_score.")
+
     if errors:
         raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))
 

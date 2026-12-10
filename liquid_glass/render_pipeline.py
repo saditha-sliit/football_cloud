@@ -466,7 +466,10 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
     directly from Google Drive using the existing Drive service account — ZERO GEMINI_API_KEY needed!
     """
     p = manifest.payload
-    hero_ids = list(p.get("prebuilt_hero_drive_ids") or [])
+    hero_seq = p.get("prebuilt_hero_sequence") or []
+    hero_ids = [str(item.get("drive_id") or "").strip() for item in hero_seq if isinstance(item, dict) and str(item.get("drive_id") or "").strip()]
+    if not hero_ids:
+        hero_ids = list(p.get("prebuilt_hero_drive_ids") or [])
     left_ids = list(p.get("prebuilt_left_drive_ids") or [])
     right_ids = list(p.get("prebuilt_right_drive_ids") or [])
     bg_vid_ids = list(p.get("prebuilt_bg_video_drive_ids") or [])
@@ -489,7 +492,7 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
 
     def _fetch_cutout_list(file_ids: list[str], prefix: str) -> list[Path]:
         saved: list[Path] = []
-        for idx, fid in enumerate(file_ids[:3], start=1):
+        for idx, fid in enumerate(file_ids[:5], start=1):
             fid = str(fid).strip()
             if not fid:
                 continue
@@ -713,15 +716,17 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]
     fetched_bgs: list[Path] = list(prebuilt["bg_jpegs"])
 
-    if allow_network and len(fetched_bgs) < len(bg_slots) and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
-        seg_clip_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / 3.0 + 1.5, 2))
+    explicit_vid_entries = p.get("bg_video_segments") or p.get("bg_video_urls") or []
+    target_bg_count = min(5, max(1, len(explicit_vid_entries))) if (strict_agent and explicit_vid_entries) else len(bg_slots)
+    if allow_network and len(fetched_bgs) < target_bg_count and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
+        seg_clip_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / float(target_bg_count) + 1.5, 2))
         vid_pairs = fetch_match_background_videos(
             bg_queries=bg_queries,
             club_hints=bg_clubs,
             assets_dir=assets_dir,
-            num_clips=max(1, len(bg_slots) - len(fetched_bgs)),
+            num_clips=max(1, target_bg_count - len(fetched_bgs)),
             clip_sec=seg_clip_sec,
-            bg_video_urls=p.get("bg_video_urls"),
+            bg_video_urls=explicit_vid_entries or None,
             strict_agent_only=strict_agent,
         )
         for _vp, _jp in vid_pairs:

@@ -240,6 +240,7 @@ def _caption_callback_js(end_sec: float, elem_id: str) -> str:
 
 _ACTIVE_COMPILE_DIR: Optional[Path] = None
 _ACTIVE_DURATION_SEC: float = 15.0
+_ACTIVE_MANIFEST_PAYLOAD: Dict[str, Any] = {}
 
 
 def _bg_layers_html() -> str:
@@ -275,12 +276,14 @@ def _bg_layers_html() -> str:
 
 
 def _hero_layers_html() -> str:
-    """Render 3 stacked Z3 character cutout layers for dynamic multi-pose/multi-character swaps."""
-    return (
-        '      <img class="z3-hero-slot" id="z3-hero-0" src="assets/hero_1.png" alt="" style="opacity:1;" />\n'
-        '      <img class="z3-hero-slot" id="z3-hero-1" src="assets/hero_2.png" alt="" style="opacity:0;" />\n'
-        '      <img class="z3-hero-slot" id="z3-hero-2" src="assets/hero_3.png" alt="" style="opacity:0;" />'
-    )
+    """Render 3-5 stacked Z3 character cutout layers for voiceover-synced multi-image swaps."""
+    seq = _ACTIVE_MANIFEST_PAYLOAD.get("prebuilt_hero_sequence") or []
+    n_slots = min(5, max(3, len(seq))) if isinstance(seq, list) and seq else 3
+    lines = []
+    for idx in range(n_slots):
+        op = "1" if idx == 0 else "0"
+        lines.append(f'      <img class="z3-hero-slot" id="z3-hero-{idx}" src="assets/hero_{idx + 1}.png" alt="" style="opacity:{op};" />')
+    return "\n".join(lines)
 
 
 def _f5_dual_hero_layers_html() -> str:
@@ -316,6 +319,23 @@ def _hero_crossfade_js(duration_sec: float, is_loop: bool, is_f5: bool = False) 
             f'    tl.fromTo(["#z3-left-1", "#z3-right-1"], {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1.02, duration: {xf}, ease: "power2.out" }}, {t_mid});\n'
             + loop_js
         )
+
+    seq = _ACTIVE_MANIFEST_PAYLOAD.get("prebuilt_hero_sequence") or []
+    if isinstance(seq, list) and len(seq) >= 2:
+        n_slots = min(5, len(seq))
+        js_lines = ["    // Agent-directed VO-synced Z3 multi-image sequence (v17.20)"]
+        first_end = float(seq[1].get("start_sec") or round(duration_sec / n_slots, 3)) if isinstance(seq[1], dict) else round(duration_sec / n_slots, 3)
+        js_lines.append(f'    tl.fromTo("#z3-hero-0", {{ scale: 0.98 }}, {{ scale: 1.02, duration: {max(0.5, first_end):.3f}, ease: "none" }}, 0.0);')
+        for idx in range(1, n_slots):
+            entry = seq[idx] if isinstance(seq[idx], dict) else {}
+            t_sw = round(float(entry.get("start_sec") if entry.get("start_sec") is not None else (duration_sec * idx / n_slots)), 3)
+            js_lines.append(f'    tl.to("#z3-hero-{idx - 1}", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_sw});')
+            js_lines.append(f'    tl.fromTo("#z3-hero-{idx}", {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1.02, duration: {xf}, ease: "power2.out" }}, {t_sw});')
+        if is_loop:
+            t_reset = round(max(0.5, duration_sec - xf), 3)
+            js_lines.append(f'    tl.to("#z3-hero-{n_slots - 1}", {{ opacity: 0, duration: {xf}, ease: "power1.inOut" }}, {t_reset});')
+            js_lines.append(f'    tl.to("#z3-hero-0", {{ opacity: 1, scale: 1.00, duration: {xf}, ease: "power1.inOut" }}, {t_reset});')
+        return "\n".join(js_lines) + "\n"
 
     t1 = round(duration_sec * 0.33, 3)
     t2 = round(duration_sec * 0.66, 3)
@@ -589,9 +609,9 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
     left_cutout_url = html.escape(str(p.get("left_cutout", "")))
     right_cutout_url = html.escape(str(p.get("right_cutout", "")))
-    header_pill = html.escape(str(p.get("status_pill", "BREAKING")))
-    header_title = html.escape(str(p.get("header_title", "TRANSFER DOSSIER")))
-    hook_headline = html.escape(str(p.get("hook_headline", "HAALAND TO BARCA — €120M SHOCK?")))
+    header_pill = html.escape(str(p.get("status_pill") or p.get("kicker_pill") or ""))
+    header_title = html.escape(str(p.get("header_title") or p.get("league_tag") or ""))
+    hook_headline = html.escape(str(p.get("hook_headline") or p.get("headline") or manifest.title))
     tiles = p.get("dossier_tiles", [])[:3]
     _story_blob = f"{manifest.slug} {manifest.title} {p.get('status_pill','')} {p.get('header_title','')} {p.get('story_mode','')}".lower()
     _is_transfer = str(p.get("story_mode", "")).lower() == "transfer" or any(
@@ -610,15 +630,15 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         _cs_map = {"RUMOR": 0, "RUMOUR": 0, "BUILD-UP": 0, "REPORTED": 1, "TALKS": 1, "MOMENTUM": 1, "AGREED": 2, "ADVANCED": 2, "DECISIVE": 2, "OFFICIAL": 3, "CONFIRMED": 3, "FULL-TIME": 3, "DONE": 3}
         certainty_stage = int(_cs_str) if _cs_str.isdigit() else _cs_map.get(_cs_str, 1)
     quote_text = html.escape(str(p.get("quote_text", "")))
-    quote_source = html.escape(str(p.get("quote_source", "Per Spanish Reports • Dec 2026")))
-    tactical_role = html.escape(str(p.get("tactical_role", "TARGET #9 • CAMP NOU")))
-    metric_a_lbl = html.escape(str(p.get("tactical_metric_a_label", "HAALAND xG/90")))
-    metric_a_val = html.escape(str(p.get("tactical_metric_a_val", "0.94")))
-    metric_b_lbl = html.escape(str(p.get("tactical_metric_b_label", "LEWANDOWSKI xG/90")))
-    metric_b_val = html.escape(str(p.get("tactical_metric_b_val", "0.71")))
-    verdict_q = html.escape(str(p.get("verdict_question", "OVERPAY OR STEAL OF 2027?")))
-    chip_left = html.escape(str(p.get("verdict_left", "OVERPAY")))
-    chip_right = html.escape(str(p.get("verdict_right", "BARGAIN")))
+    quote_source = html.escape(str(p.get("quote_source") or p.get("source_attribution") or ""))
+    tactical_role = html.escape(str(p.get("tactical_role") or ""))
+    metric_a_lbl = html.escape(str(p.get("tactical_metric_a_label") or ""))
+    metric_a_val = html.escape(str(p.get("tactical_metric_a_val") or ""))
+    metric_b_lbl = html.escape(str(p.get("tactical_metric_b_label") or ""))
+    metric_b_val = html.escape(str(p.get("tactical_metric_b_val") or ""))
+    verdict_q = html.escape(str(p.get("verdict_question") or p.get("verdict_cta") or ""))
+    chip_left = html.escape(str(p.get("verdict_left") or ""))
+    chip_right = html.escape(str(p.get("verdict_right") or ""))
 
     tile_html_parts = []
     for idx, t in enumerate(tiles):
@@ -852,8 +872,8 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_presser.jpg")))
     portrait_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/portrait_cutout.png"))
-    header_title = html.escape(str(p.get("header_title", "POST-MATCH PRESSER • DEC 2026")))
-    speaker = html.escape(str(p.get("speaker_name") or p.get("speaker") or "OFFICIAL QUOTE"))
+    header_title = html.escape(str(p.get("header_title") or ""))
+    speaker = html.escape(str(p.get("speaker_name") or p.get("speaker") or ""))
     raw_c1 = str(p.get("quote_clause_1") or "").strip()
     raw_c2 = str(p.get("quote_clause_2") or "").strip()
     if not raw_c1 and not raw_c2:
@@ -870,10 +890,10 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
         or p.get("source_attribution")
         or p.get("context_line")
         or p.get("speaker_role")
-        or "Official Press Conference • Dec 2026"
+        or ""
     ).strip()
     source_note = html.escape(raw_src)
-    reaction_cta = html.escape(str(p.get("reaction_cta", "FAIR OR DELUSIONAL?")))
+    reaction_cta = html.escape(str(p.get("reaction_cta") or ""))
 
     springs_js = export_springs_js_snippet()
     svg_defs = _build_svg_lens_defs(manifest)
@@ -982,19 +1002,15 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
-    header_pill = html.escape(str(p.get("status_pill", "TACTICS")))
-    header_title = html.escape(str(p.get("header_title", "BARCA AR TACTICAL LENS")))
-    hook_headline = html.escape(str(p.get("hook_headline", "HOW YAMAL BREAKS LOW BLOCKS")))
-    pitch_subtitle = html.escape(str(p.get("pitch_subtitle", "3D HALF-SPACE OVERLOAD • 4-2-3-1")))
-    callout_text = html.escape(str(p.get("tactical_callout", "Decoy overlap drags the left-back wide, opening a 14m diagonal pocket.")))
-    metrics = p.get("telemetry_metrics", [
-        {"label": "PROGRESSIVE CARRIES", "val": "9.4 / 90", "pct": 92},
-        {"label": "SHOT-CREATING ACTIONS", "val": "6.8 / 90", "pct": 85},
-        {"label": "HALF-SPACE PASS ACC", "val": "88.4%", "pct": 88},
-    ])[:3]
-    verdict_q = html.escape(str(p.get("verdict_question", "MOST DANGEROUS RW IN EUROPE?")))
-    chip_left = html.escape(str(p.get("verdict_left", "TOP 1 NOW")))
-    chip_right = html.escape(str(p.get("verdict_right", "WAIT FOR UCL")))
+    header_pill = html.escape(str(p.get("status_pill") or ""))
+    header_title = html.escape(str(p.get("header_title") or ""))
+    hook_headline = html.escape(str(p.get("hook_headline") or manifest.title))
+    pitch_subtitle = html.escape(str(p.get("pitch_subtitle") or ""))
+    callout_text = html.escape(str(p.get("tactical_callout") or ""))
+    metrics = list(p.get("telemetry_metrics") or [])[:3]
+    verdict_q = html.escape(str(p.get("verdict_question") or ""))
+    chip_left = html.escape(str(p.get("verdict_left") or ""))
+    chip_right = html.escape(str(p.get("verdict_right") or ""))
 
     metric_rows = []
     for idx, m in enumerate(metrics):
@@ -1188,25 +1204,16 @@ def _compile_format4_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
-    header_pill = html.escape(str(p.get("status_pill", "MATCHDAY")))
-    header_title = html.escape(str(p.get("header_title", "UCL TOP-8 RACE")))
-    hook_headline = html.escape(str(p.get("hook_headline", "ONE POINT SEPARATES THE TOP 4")))
-    rows = p.get("standings_rows", [
-        {"pos": "1", "club": "LIVERPOOL", "pts": "18", "gd": "+11", "delta": "▲"},
-        {"pos": "2", "club": "BARCELONA", "pts": "16", "gd": "+14", "delta": "▲"},
-        {"pos": "3", "club": "ARSENAL", "pts": "15", "gd": "+9", "delta": "•"},
-        {"pos": "4", "club": "INTER", "pts": "15", "gd": "+7", "delta": "▼"},
-        {"pos": "5", "club": "BAYERN", "pts": "13", "gd": "+8", "delta": "▲"},
-        {"pos": "6", "club": "REAL MADRID", "pts": "13", "gd": "+6", "delta": "▲"},
-        {"pos": "7", "club": "ATALANTA", "pts": "12", "gd": "+7", "delta": "•"},
-        {"pos": "8", "club": "LEVERKUSEN", "pts": "12", "gd": "+5", "delta": "▼"},
-    ])[:8]
-    spot_title = html.escape(str(p.get("spotlight_title", "NEXT UP: DECISIVE CLASH")))
-    spot_fixture = html.escape(str(p.get("spotlight_fixture", "BARCELONA vs BAYERN")))
-    spot_note = html.escape(str(p.get("spotlight_note", "Winner locks Top-2 seeding with 2 matchdays remaining.")))
-    verdict_q = html.escape(str(p.get("verdict_question", "WHO FINISHES #1 IN LEAGUE PHASE?")))
-    chip_left = html.escape(str(p.get("verdict_left", "BARCELONA")))
-    chip_right = html.escape(str(p.get("verdict_right", "LIVERPOOL")))
+    header_pill = html.escape(str(p.get("status_pill") or ""))
+    header_title = html.escape(str(p.get("header_title") or ""))
+    hook_headline = html.escape(str(p.get("hook_headline") or manifest.title))
+    rows = list(p.get("standings_rows") or [])[:8]
+    spot_title = html.escape(str(p.get("spotlight_title") or ""))
+    spot_fixture = html.escape(str(p.get("spotlight_fixture") or ""))
+    spot_note = html.escape(str(p.get("spotlight_note") or ""))
+    verdict_q = html.escape(str(p.get("verdict_question") or ""))
+    chip_left = html.escape(str(p.get("verdict_left") or ""))
+    chip_right = html.escape(str(p.get("verdict_right") or ""))
 
     def _render_row(idx: int, r: dict) -> str:
         pos = html.escape(str(r.get("pos", idx + 1)))
@@ -1430,19 +1437,15 @@ def _compile_format5_html(manifest: TimelineManifest) -> str:
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
     left_cutout_url = html.escape(str(p.get("left_cutout", "")))
     right_cutout_url = html.escape(str(p.get("right_cutout", "")))
-    header_title = html.escape(str(p.get("header_title", "HEAD-TO-HEAD VERSUS • 2026/27")))
-    left_name = html.escape(str(p.get("left_name", "LAMINE YAMAL")))
-    right_name = html.escape(str(p.get("right_name", "VINICIUS JR")))
-    left_club = html.escape(str(p.get("left_club", "BAR")))
-    right_club = html.escape(str(p.get("right_club", "RMA")))
-    stats = p.get("versus_stats", [
-        {"label": "GOALS + ASSISTS", "left": "24", "right": "22", "lpct": 54},
-        {"label": "KEY PASSES / 90", "left": "3.4", "right": "2.7", "lpct": 58},
-        {"label": "DRIBBLE SUCCESS", "left": "64%", "right": "55%", "lpct": 56},
-    ])[:3]
-    verdict_q = html.escape(str(p.get("verdict_question", "WHO IS BETTER RIGHT NOW?")))
-    chip_left = html.escape(str(p.get("verdict_left", "YAMAL")))
-    chip_right = html.escape(str(p.get("verdict_right", "VINI JR")))
+    header_title = html.escape(str(p.get("header_title") or ""))
+    left_name = html.escape(str(p.get("left_name") or ""))
+    right_name = html.escape(str(p.get("right_name") or ""))
+    left_club = html.escape(str(p.get("left_club") or ""))
+    right_club = html.escape(str(p.get("right_club") or ""))
+    stats = list(p.get("versus_stats") or [])[:3]
+    verdict_q = html.escape(str(p.get("verdict_question") or ""))
+    chip_left = html.escape(str(p.get("verdict_left") or ""))
+    chip_right = html.escape(str(p.get("verdict_right") or ""))
 
     stat_rows = []
     for idx, st in enumerate(stats):
@@ -1600,11 +1603,11 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
     p = manifest.payload
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout", "assets/hero_cutout.png")))
-    header_title = html.escape(str(p.get("header_title", "FULL-TIME PULSE • UCL NIGHT")))
-    home_team = html.escape(str(p.get("home_team", "BARCELONA")))
-    away_team = html.escape(str(p.get("away_team", "BAYERN")))
-    home_score = html.escape(str(p.get("home_score", "4")))
-    away_score = html.escape(str(p.get("away_score", "1")))
+    header_title = html.escape(str(p.get("header_title") or ""))
+    home_team = html.escape(str(p.get("home_team") or ""))
+    away_team = html.escape(str(p.get("away_team") or ""))
+    home_score = html.escape(str(p.get("home_score") if p.get("home_score") is not None else ""))
+    away_score = html.escape(str(p.get("away_score") if p.get("away_score") is not None else ""))
     _hxg = p.get("home_xg") or p.get("xg_home")
     _axg = p.get("away_xg") or p.get("xg_away")
     _default_xg = f"xG: {_hxg} — {_axg}" if (_hxg and _axg) else "FULL-TIME MATCH PULSE"
@@ -1731,7 +1734,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
 
 def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile validated manifest (F1..F6) into HyperFrames index.html."""
-    global _ACTIVE_COMPILE_DIR, _ACTIVE_DURATION_SEC
+    global _ACTIVE_COMPILE_DIR, _ACTIVE_DURATION_SEC, _ACTIVE_MANIFEST_PAYLOAD
     od = Path(out_dir)
     od.mkdir(parents=True, exist_ok=True)
     compilers: Dict[str, object] = {
@@ -1747,6 +1750,7 @@ def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) ->
         raise ValueError(f"HyperFrames HTML template not supported for format_id={manifest.format_id}")
     _ACTIVE_COMPILE_DIR = od
     _ACTIVE_DURATION_SEC = float(manifest.duration_sec or 15.0)
+    _ACTIVE_MANIFEST_PAYLOAD = dict(manifest.payload or {})
     try:
         html_str = fn(manifest)  # type: ignore[operator]
     finally:
