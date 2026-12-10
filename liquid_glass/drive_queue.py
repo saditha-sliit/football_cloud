@@ -236,6 +236,7 @@ def upload_preview_and_queue(
     notify_subscribers: bool = False,
     playlist_id: str = "",
     chapters: Optional[List[Dict[str, Any]]] = None,
+    qa_sheet_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Stage 1: Upload MP4 + cover to V33_REVIEW_QUEUE and upsert review entry in V33_PUBLISH_QUEUE.json."""
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
@@ -249,6 +250,9 @@ def upload_preview_and_queue(
     mp4_info = upsert_drive_file(drive, review_folder_id, mp4_path, "video/mp4")
     cover_mime = "image/jpeg" if cover_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
     cover_info = upsert_drive_file(drive, review_folder_id, cover_path, cover_mime)
+    qa_sheet_info: Optional[Dict[str, Any]] = None
+    if qa_sheet_path and Path(qa_sheet_path).exists():
+        qa_sheet_info = upsert_drive_file(drive, review_folder_id, Path(qa_sheet_path), "image/jpeg")
 
     items, queue_fid, _ = load_publish_queue(drive, review_folder_id)
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -270,6 +274,10 @@ def upload_preview_and_queue(
         "drive_video_url": mp4_info["webViewLink"],
         "drive_cover_id": cover_info["id"],
         "drive_cover_url": cover_info["webViewLink"],
+        "drive_qa_sheet_id": qa_sheet_info["id"] if qa_sheet_info else "",
+        "drive_qa_sheet_url": qa_sheet_info["webViewLink"] if qa_sheet_info else "",
+        "drive_qa_sheet_id": qa_sheet_info["id"] if qa_sheet_info else "",
+        "drive_qa_sheet_url": qa_sheet_info["webViewLink"] if qa_sheet_info else "",
         "rendered_at": now_iso,
         "youtube_video_id": "",
         "youtube_url": "",
@@ -290,6 +298,8 @@ def upload_preview_and_queue(
 
     print(f"[drive_queue] Preview MP4 uploaded:   {mp4_info['webViewLink']}")
     print(f"[drive_queue] Preview Cover uploaded: {cover_info['webViewLink']}")
+    if qa_sheet_info:
+        print(f"[drive_queue] QA Contact Sheet uploaded: {qa_sheet_info['webViewLink']}")
     print(f"[drive_queue] Publish Queue JSON:     {queue_info['webViewLink']}")
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()

@@ -945,6 +945,50 @@ def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, f
     return check_report
 
 
+
+
+def _build_qa_contact_sheet(mp4_path: Path, out_jpg: Path) -> Optional[Path]:
+    """Extract 6 timestamped keyframes (1s, 4s, 9s, 15s, 22s, end-1.5s) into a <500KB 3x2 QA sheet."""
+    try:
+        import subprocess
+        from PIL import Image, ImageDraw, ImageFont
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(mp4_path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        dur = float((probe.stdout or "28").strip() or "28")
+        stamps = [1.0, 4.0, 9.0, 15.0, min(22.0, max(16.0, dur - 5.0)), max(1.5, dur - 1.5)]
+        pw, ph = 360, 640
+        sheet = Image.new("RGB", (pw * 3, ph * 2), (10, 14, 24))
+        draw = ImageDraw.Draw(sheet)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
+        except Exception:
+            font = ImageFont.load_default()
+        tmp_dir = out_jpg.parent / "_qa_frames_tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for idx, ts in enumerate(stamps):
+            fp = tmp_dir / f"f_{idx}.jpg"
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(mp4_path), "-frames:v", "1", "-q:v", "4", str(fp)],
+                capture_output=True, timeout=20,
+            )
+            if fp.exists():
+                im = Image.open(fp).convert("RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+                gx, gy = (idx % 3) * pw, (idx // 3) * ph
+                sheet.paste(im, (gx, gy))
+                draw.rectangle([gx + 8, gy + 8, gx + 128, gy + 42], fill=(8, 12, 22))
+                draw.text((gx + 16, gy + 13), f"t={ts:.1f}s", fill=(250, 204, 21), font=font)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out_jpg, format="JPEG", quality=82, optimize=True)
+        print(f"[render_pipeline] Built 6-frame QA contact sheet -> {out_jpg.name} ({out_jpg.stat().st_size // 1024} KB)", flush=True)
+        return out_jpg
+    except Exception as exc:
+        print(f"[render_pipeline] QA contact sheet build skipped: {exc}", flush=True)
+        return None
+
+
 def _mux_video_and_audio(video_only: Path, audio_aac: Path, out_mp4: Path) -> Path:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
@@ -1113,13 +1157,16 @@ def run_pipeline(
     )
     _prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
     if _prebuilt_cov.exists():
-        from PIL import Image as _CovIm
-        _dst_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
-        _dst_png = Path(str(cover_meta["thumb_cover_png"]))
-        _dst_jpg.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(_prebuilt_cov, _dst_jpg)
-        _CovIm.open(_prebuilt_cov).save(_dst_png, format="PNG")
-        print(f"[render_pipeline] Applied AGENT-GENERATED 9:16 cover -> {_dst_jpg.name}", flush=True)
+        if bool(manifest.payload.get("prebuilt_cover_has_text", False)):
+            from PIL import Image as _CovIm
+            _dst_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
+            _dst_png = Path(str(cover_meta["thumb_cover_png"]))
+            _dst_jpg.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(_prebuilt_cov, _dst_jpg)
+            _CovIm.open(_prebuilt_cov).save(_dst_png, format="PNG")
+            print(f"[render_pipeline] Applied pre-baked AGENT 9:16 cover verbatim -> {_dst_jpg.name}", flush=True)
+        else:
+            print(f"[render_pipeline] Composited Liquid Glass HUD over AGENT 9:16 cover -> {Path(str(cover_meta['thumb_cover_jpg'])).name}", flush=True)
     manifest.payload["cover_metadata"] = cover_meta
     manifest.save_json(build_dir / "locked_timeline_manifest.json")
 
@@ -1152,6 +1199,7 @@ def run_pipeline(
 
     # 9. Delivery: Stage-1 Drive Preview Queue (0 YT quota) OR Direct YouTube Upload
     cover_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
+    qa_sheet_jpg = _build_qa_contact_sheet(final_mp4, root / "output" / f"{manifest.slug}_qa_contact_sheet.jpg")
     if preview_only:
         drive_info = upload_preview_and_queue(
             mp4_path=final_mp4,
@@ -1162,6 +1210,7 @@ def run_pipeline(
             description=manifest.description,
             default_privacy="public",
             tags=list(manifest.payload.get("tags") or ["football", "shorts", "lotusxi"]),
+            qa_sheet_path=qa_sheet_jpg,
         )
         result["delivery_mode"] = "drive_preview_queue"
         result["drive_preview"] = drive_info

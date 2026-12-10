@@ -140,9 +140,17 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     od.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
 
+    prebuilt_cov_path = od / "assets" / "prebuilt_cover.jpg"
     nb3_art_path = od / "assets" / "thumb_nb3_art.png"
-    has_nb3_art = nb3_art_path.exists() and nb3_art_path.stat().st_size > 20_000
-    bg_url = "assets/thumb_nb3_art.png" if has_nb3_art else html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    if prebuilt_cov_path.exists() and prebuilt_cov_path.stat().st_size > 15_000:
+        has_nb3_art = True
+        bg_url = "assets/prebuilt_cover.jpg"
+    elif nb3_art_path.exists() and nb3_art_path.stat().st_size > 20_000:
+        has_nb3_art = True
+        bg_url = "assets/thumb_nb3_art.png"
+    else:
+        has_nb3_art = False
+        bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
     left_url = html.escape(str(p.get("left_cutout", "")))
     right_url = html.escape(str(p.get("right_cutout", "")))
@@ -430,10 +438,12 @@ def _paste_cutout_anchored(canvas: Image.Image, cutout_path: Path, box_x: int, b
 def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, out_png: Path) -> Path:
     """Clean offline Pillow cover render used when Chromium/HyperFrames isn't installed locally."""
     w, h = 1080, 1920
-    bg_path = build_dir / str(manifest.payload.get("bg_image", "assets/bg_stadium.jpg"))
+    prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
+    has_prebuilt_cov = prebuilt_cov.exists() and prebuilt_cov.stat().st_size > 15_000
+    bg_path = prebuilt_cov if has_prebuilt_cov else (build_dir / str(manifest.payload.get("bg_image", "assets/bg_stadium.jpg")))
     if bg_path.exists():
         bg = Image.open(bg_path).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
-        canvas = bg.filter(ImageFilter.GaussianBlur(radius=3))
+        canvas = bg if has_prebuilt_cov else bg.filter(ImageFilter.GaussianBlur(radius=3))
     else:
         canvas = Image.new("RGBA", (w, h), (10, 16, 30, 255))
 
@@ -443,14 +453,15 @@ def _render_cover_pillow_fallback(manifest: TimelineManifest, build_dir: Path, o
         canvas = Image.alpha_composite(canvas, scrim)
 
     p = manifest.payload
-    left_rel = str(p.get("left_cutout", "")).strip()
-    right_rel = str(p.get("right_cutout", "")).strip()
-    if manifest.format_id == "F5" and left_rel and right_rel:
-        _paste_cutout_anchored(canvas, build_dir / left_rel, 24, 265, 510, 815)
-        _paste_cutout_anchored(canvas, build_dir / right_rel, 546, 265, 510, 815)
-    else:
-        cutout_path = build_dir / str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
-        _paste_cutout_anchored(canvas, cutout_path, 60, 245, 960, 845)
+    if not has_prebuilt_cov:
+        left_rel = str(p.get("left_cutout", "")).strip()
+        right_rel = str(p.get("right_cutout", "")).strip()
+        if manifest.format_id == "F5" and left_rel and right_rel:
+            _paste_cutout_anchored(canvas, build_dir / left_rel, 24, 265, 510, 815)
+            _paste_cutout_anchored(canvas, build_dir / right_rel, 546, 265, 510, 815)
+        else:
+            cutout_path = build_dir / str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
+            _paste_cutout_anchored(canvas, cutout_path, 60, 245, 960, 845)
 
     draw = ImageDraw.Draw(canvas, "RGBA")
     # Top glass pill
