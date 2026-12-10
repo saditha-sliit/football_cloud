@@ -336,7 +336,17 @@ def _bg_crossfade_js(duration_sec: float, is_loop: bool) -> str:
 def _select_tactical_pattern(manifest: TimelineManifest) -> str:
     """Pick a distinct tactical pattern per match/video so no two Shorts share identical arrows."""
     p = manifest.payload
-    explicit = str(p.get("tactical_pattern") or "").strip().lower()
+    aliases = {
+        "midfield_pivot_control": "high_press_trap",
+        "late_winner_transition": "central_box_crash",
+        "vertical_counter": "counter_attack_vertical",
+        "cutback_overload": "central_box_crash",
+        "left_half_space": "left_wing_inversion",
+        "far_post_cross": "back_post_switch",
+        "right_half_space": "half_space_overload",
+    }
+    explicit = str(p.get("tactical_pattern") or p.get("tactical_playbook") or "").strip().lower()
+    explicit = aliases.get(explicit, explicit)
     valid = {
         "half_space_overload", "left_wing_inversion", "central_box_crash",
         "counter_attack_vertical", "high_press_trap", "back_post_switch",
@@ -413,6 +423,7 @@ def _build_f1_tactical_svg(manifest: TimelineManifest) -> str:
     lx3, ly3, lt3 = s["lbl_rw"]
     tx, ty = s["target"]
     return f"""          <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:rgba(11,18,32,0.92);border:1px solid rgba(255,255,255,0.16);">
+            <text x="24" y="26" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="700" letter-spacing="1.2">{html.escape(str(p.get("tactical_scenario") or p.get("header_title") or pat.replace("_", " ")).upper()[:42])}</text>
             <defs>
               <marker id="arrow-emerald" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
                 <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>

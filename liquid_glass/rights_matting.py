@@ -943,14 +943,15 @@ def _rank_wikimedia_pages(
         cats = _strip_html(ext.get("Categories", {}).get("value", ""))
 
         if is_background:
-            if _contains_bg_reject(desc) or _contains_bg_reject(cats):
+            # Check desc (not broad Wikimedia categories like Buildings/Parks/Trees that false-reject stadiums)
+            if _contains_bg_reject(desc):
                 continue
-            # Require a genuine stadium/arena/pitch token in the FILENAME itself (not just a poetic 500px caption)
             title_norm_bg = _norm_ascii(title_raw)
             strict_bg_title_tokens = (
-                "stadium", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
-                "emirates", "allianz", "etihad", "old trafford", "stamford bridge", "parc des princes",
-                "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "matchday",
+                "stadium", "stadion", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
+                "emirates", "etihad", "old trafford", "stamford bridge", "parc des princes", "wembley", "maradona",
+                "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "matchday", "floodlight",
+                "philips", "metropolitano", "football", "soccer",
             )
             if not any(tok in title_norm_bg for tok in strict_bg_title_tokens):
                 continue
@@ -966,7 +967,7 @@ def _rank_wikimedia_pages(
 
         dt_orig = _strip_html(ext.get("DateTimeOriginal", {}).get("value", ""))
         yr = _extract_year(dt_orig, title_raw, desc, str(ii.get("timestamp", "")))
-        if is_background and 0 < yr < 2016:
+        if is_background and 0 < yr < 2012:
             continue
         if not is_background:
             comb_pl = _norm_ascii(f"{title_raw} {desc} {cats}")
@@ -1433,6 +1434,33 @@ def search_recent_background_candidates(
                 _add(hits[:4])
         except Exception as exc:
             print(f"[rights_matting] Wikimedia BG search warning ({clean_bq}): {exc}", flush=True)
+
+    if len(combined) < 3:
+        for broad_q in (
+            "Wembley Stadium interior pitch",
+            "Santiago Bernabeu stadium interior",
+            "Signal Iduna Park stadium interior",
+            "Anfield stadium pitch",
+            "UEFA Champions League stadium pitch",
+        ):
+            if len(combined) >= 6:
+                break
+            try:
+                hits = search_wikimedia_editorial_candidates(
+                    broad_q,
+                    min_width=800,
+                    min_height=500,
+                    prefer_portrait=False,
+                    kit_context="any",
+                    photo_style="stadium",
+                    exclude_titles=excluded,
+                    require_subject_match=False,
+                    is_background=True,
+                )
+                if hits:
+                    _add(hits[:3])
+            except Exception:
+                pass
 
     return combined
 

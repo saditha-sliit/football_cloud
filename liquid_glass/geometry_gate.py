@@ -243,6 +243,42 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                     f"'{b.element_id}' ({b.x},{b.y},{b.w}x{b.h}) during overlapping time window"
                 )
 
+    # 5. CP17 (Story-to-Format Match) & CP18 (Story-Specific 3D Tactical Board Accuracy)
+    import re as _re
+    _p = manifest.payload or {}
+    _fid = str(manifest.format_id or "").upper()
+    _story_blob = f"{manifest.title} {_p.get('hook_headline', '')} {_p.get('header_title', '')}".lower()
+    _has_scoreline = bool(_re.search(r"\b\d+\s*[-–]\s*\d+\b", _story_blob))
+    _is_transfer = any(k in _story_blob for k in ("signs", "deal", "contract", "transfer", "bid", "clause", "linked", "rumour", "rumor", "extension", "2030", "2031"))
+    _is_match = _has_scoreline or any(k in _story_blob for k in ("comeback", "winner", "defeat", "beat ", "matchday", "hat-trick", "breaks", "record"))
+
+    if _fid == "F1":
+        _f1_mode = str(_p.get("f1_mode") or "").strip().lower()
+        if _is_match and not _is_transfer and _f1_mode == "transfer":
+            errors.append("CP17_STORY_FORMAT_MISMATCH: Match result story cannot use f1_mode='transfer' (use f1_mode='match').")
+        if _is_transfer and not _is_match and _f1_mode == "match":
+            errors.append("CP17_STORY_FORMAT_MISMATCH: Transfer/contract story cannot use f1_mode='match' (use f1_mode='transfer').")
+        # CP18: Prevent generic fallback tactical labels on F1
+        _t_role = str(_p.get("tactical_role") or "").strip()
+        if not _t_role or _t_role.upper() == "TARGET #9 • CAMP NOU":
+            errors.append("CP18_TACTICAL_BOARD_GENERIC: F1 requires a story-specific payload.tactical_role (cannot be empty or generic Camp Nou default).")
+        _ma = str(_p.get("tactical_metric_a_label") or "").upper()
+        if "HAALAND" in _ma and "haaland" not in _story_blob:
+            errors.append(f"CP18_TACTICAL_BOARD_MISMATCH: Default Haaland metric '{_ma}' leaked onto non-Haaland Short.")
+    elif _fid == "F3":
+        _sub = str(_p.get("pitch_subtitle") or "").strip()
+        _call = str(_p.get("tactical_callout") or "").strip()
+        if not _sub or _sub.upper() == "3D HALF-SPACE OVERLOAD • 4-2-3-1":
+            errors.append("CP18_TACTICAL_BOARD_GENERIC: F3 requires a story-specific payload.pitch_subtitle matching the match/minute.")
+        if not _call:
+            errors.append("CP18_TACTICAL_BOARD_GENERIC: F3 requires a story-specific payload.tactical_callout matching the match scenario.")
+    elif _fid == "F4":
+        if not any(k in _story_blob for k in ("table", "top-8", "top 8", "standings", "race", "pts", "points", "1st", "2nd", "4th", "18th")):
+            errors.append("CP17_STORY_FORMAT_MISMATCH: F4 Table format must be used for a table/standings/race story.")
+    elif _fid == "F5":
+        if not any(k in _story_blob for k in ("vs", " v ", "edge", "battle", "head-to-head")):
+            errors.append("CP17_STORY_FORMAT_MISMATCH: F5 Versus format must be used for a head-to-head comparison story.")
+
     if errors:
         raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))
 

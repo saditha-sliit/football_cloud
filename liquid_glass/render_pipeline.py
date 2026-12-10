@@ -358,6 +358,11 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         shutil.copy2(fetched_bgs[0], bg_abs)
 
     if not bg_abs.exists():
+        if allow_network:
+            raise RuntimeError(
+                "CP19_MISSING_STADIUM_BACKGROUND: Zero real stadium background photos fetched; "
+                "blocking render so a blank solid-color video is never produced."
+            )
         import numpy as np
         from PIL import Image
 
