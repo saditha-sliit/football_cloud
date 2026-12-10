@@ -1122,9 +1122,68 @@ def build_format6_timeline(raw: Dict[str, Any]) -> TimelineManifest:
     )
 
 
+def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Code Sync v17.13: Normalize common Account A/B schema aliases before format dispatch."""
+    norm = dict(raw)
+    # 1. format alias -> format_id
+    if not str(norm.get("format_id") or "").strip():
+        alt_fmt = str(norm.get("format") or "").strip().upper()
+        if alt_fmt in ("F1", "F2", "F3", "F4", "F5", "F6"):
+            norm["format_id"] = alt_fmt
+
+    # 2. narration_script alias -> narration
+    if not str(norm.get("narration") or "").strip() and str(norm.get("narration_script") or "").strip():
+        norm["narration"] = str(norm["narration_script"]).strip()
+
+    # 3. Hoist top-level visual/routing keys into payload when missing in payload
+    payload = dict(norm.get("payload") or {}) if isinstance(norm.get("payload"), dict) else {}
+    hoist_keys = (
+        "subject_queries",
+        "hero_queries",
+        "wikimedia_subject_query",
+        "hero_player",
+        "club_hint",
+        "hero_club",
+        "kit_context",
+        "photo_style",
+        "bg_queries",
+        "wikimedia_bg_queries",
+        "wikimedia_bg_query",
+        "bg_club_hints",
+        "subject_image_url",
+        "subject_wikimedia_file",
+        "wikimedia_left_query",
+        "wikimedia_right_query",
+        "left_club_hint",
+        "right_club_hint",
+    )
+    for k in hoist_keys:
+        if k in norm and norm[k] and not payload.get(k):
+            payload[k] = norm[k]
+
+    # 4. Normalize F2 quote aliases (speaker -> speaker_name, quote -> quote_text, etc.)
+    if str(norm.get("format_id") or "").upper() == "F2":
+        if not payload.get("speaker_name") and payload.get("speaker"):
+            payload["speaker_name"] = payload["speaker"]
+        if not payload.get("quote_text") and payload.get("quote"):
+            payload["quote_text"] = payload["quote"]
+        if not payload.get("context_line") and payload.get("subline"):
+            payload["context_line"] = payload["subline"]
+        if not payload.get("kicker_pill") and payload.get("kicker"):
+            payload["kicker_pill"] = payload["kicker"]
+        if not payload.get("subject_queries") and payload.get("speaker_name"):
+            sp = str(payload["speaker_name"]).strip()
+            ch = str(payload.get("club_hint") or "").strip()
+            payload["subject_queries"] = [f"{sp} {ch}".strip()] if ch else [sp]
+
+    norm["payload"] = payload
+    return norm
+
+
 def build_timeline_from_raw(raw: Dict[str, Any]) -> TimelineManifest:
     """Dispatch raw manifest dict to the locked format builder (F1..F6)."""
-    fmt = str(raw.get("format_id", "F1")).upper()
+    norm = _normalize_raw_manifest_aliases(raw)
+    fmt = str(norm.get("format_id", "F1")).upper()
     builders = {
         "F1": build_format1_timeline,
         "F2": build_format2_timeline,
@@ -1135,4 +1194,4 @@ def build_timeline_from_raw(raw: Dict[str, Any]) -> TimelineManifest:
     }
     if fmt not in builders:
         raise ValueError(f"Unsupported format_id: {fmt}. Supported: {', '.join(builders.keys())}.")
-    return builders[fmt](raw)
+    return builders[fmt](norm)
