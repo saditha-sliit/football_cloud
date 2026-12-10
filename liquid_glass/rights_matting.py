@@ -612,7 +612,7 @@ def fetch_wikipedia_lead_portrait(
                     "germany", "norway", "norge", "netherlands", "oranje", "portugal", "argentina",
                     "italy", "belgium", "croatia", "egypt", "poland", "uruguay", "colombia", "morocco",
                     "guinea", "guinee", "feguifoot", "f g f", "usmnt", "united states", "knvb", "senegal", "nigeria", "ghana", "cameroon", "ivory coast",
-                    "algeria", "tunisia", "japan", "afcon", "africa cup",
+                    "algeria", "tunisia", "japan", "egypte", "soudan", "sudan", "bresil", "espagne", "allemagne", "angleterre", "pays-bas", "belgique", "suisse", "autriche", "pologne", "croatie", "maroc", "senegal", "cameroun", "algerie", "tunisie", "nigeria", "ghana", "cote d'ivoire", "afcon", "africa cup", "coupe d'afrique", "can 202", "equipe nationale", "equipe d'", "equipo nacional", "nationalmannschaft", 
                     "world cup", "euro 20", "eurocopa", "nations league", "national team", "olympic",
                 )
                 if any(bad in _wt for bad in _gala_bad):
@@ -931,7 +931,7 @@ def fetch_wikimedia_file_by_title(file_title: str, allow_international: bool = F
         desc_val = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
         _meta_all = _norm_ascii(f"{page.get('title', '')} {cats_val} {desc_val}")
         _non_sport_bad = ("laureus", "red carpet", "tuxedo", "mannequin", "sculpture", "exhibition", "museum", "gallery", "costume", "anti-pipeline", "pedri-spade", "material kwe", "statue", "painting", "mural", "textile", "doll", "figurine")
-        _intl_meta_bad = ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america")
+        _intl_meta_bad = ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america", "egypte", "soudan", "sudan", "bresil", "espagne", "allemagne", "angleterre", "pays-bas", "belgique", "suisse", "autriche", "pologne", "croatie", "maroc", "senegal", "cameroun", "algerie", "tunisie", "nigeria", "ghana", "cote d'ivoire", "afcon", "africa cup", "coupe d'afrique", "can 202", "equipe nationale", "equipe d'", "equipo nacional", "nationalmannschaft", )
         if any(bad in _meta_all for bad in _non_sport_bad) or (not allow_international and any(bad in _meta_all for bad in _intl_meta_bad)):
             print(f"[rights_matting] Skipping international/gala/non-sport file via metadata: {page.get('title')}", flush=True)
             continue
@@ -1122,7 +1122,7 @@ def _rank_wikimedia_pages(
         "netherlands", "holland", "belgium", "italy", "italia", "uruguay",
         "colombia", "croatia", "poland", "morocco", "switzerland", "denmark",
         "euro 2024", "euro_2024", "uefa euro", "world cup", "world_cup", "fifa",
-        "copa america", "copa_america", "nations league", "national team", "olympic",
+        "copa america", "copa_america", "nations league", "national team", "olympic", "egypte", "soudan", "sudan", "bresil", "espagne", "allemagne", "angleterre", "pays-bas", "belgique", "suisse", "autriche", "pologne", "croatie", "maroc", "senegal", "cameroun", "algerie", "tunisie", "nigeria", "ghana", "cote d'ivoire", "afcon", "africa cup", "coupe d'afrique", "can 202", "equipe nationale", "equipe d'", "equipo nacional", "nationalmannschaft", 
         "france v spain", "spain v ", " v spain", " v france", " v brazil", " v norway",
     )
     club_tokens = (
@@ -1322,9 +1322,18 @@ def search_recent_character_candidates(
     combined: List[EditorialPhotoMeta] = []
     seen_urls: Set[str] = set()
 
+    _SMALL_STADIUM_REJECT = (
+        "vozdovac", "zemun", "king peter", "kragujevac", "subotica",
+        "training ground", "training pitch", "amateur", "youth stadium",
+    )
+
     def _add(items: List[EditorialPhotoMeta]) -> None:
         for it in items:
             if not it or it.url in seen_urls or it.title.lower() in excluded:
+                continue
+            _bg_norm = _norm_ascii(it.title)
+            if any(bad in _bg_norm for bad in _SMALL_STADIUM_REJECT):
+                print(f"[rights_matting] Rejected small-league/non-major stadium BG: {it.title}", flush=True)
                 continue
             seen_urls.add(it.url)
             combined.append(it)
@@ -1423,7 +1432,7 @@ def search_recent_character_candidates(
         "norway", "norge", "england", "france", "fff", "germany", "deutschland", "dfb",
         "argentina", "portugal", "egypt", "netherlands", "belgium", "italy", "uruguay",
         "colombia", "croatia", "poland", "morocco", "euro 2024", "euro_2024", "uefa euro",
-        "world cup", "world_cup", "copa america", "nations league", "national team", "olympic",
+        "world cup", "world_cup", "copa america", "nations league", "national team", "olympic", "egypte", "soudan", "sudan", "bresil", "espagne", "allemagne", "angleterre", "pays-bas", "belgique", "suisse", "autriche", "pologne", "croatie", "maroc", "senegal", "cameroun", "algerie", "tunisie", "nigeria", "ghana", "cote d'ivoire", "afcon", "africa cup", "coupe d'afrique", "can 202", "equipe nationale", "equipe d'", "equipo nacional", "nationalmannschaft", 
         "france v spain", "spain v ", " v spain", " v france", " v brazil", " v norway",
     )
     _club_check = (
@@ -1434,6 +1443,19 @@ def search_recent_character_candidates(
     )
     if club_hint:
         _club_check = _club_check + (_norm_ascii(club_hint),)
+
+    # Code Sync v17.10: Hard-block international / AFCON / national-team photos when kit_context == "club"
+    if kit_context == "club":
+        _filtered_club: List[EditorialPhotoMeta] = []
+        for _m in combined:
+            _tl = _norm_ascii(f"{_m.title} {_m.attribution_line}")
+            _has_intl = any(tok in _tl for tok in _intl_check)
+            _has_club = any(tok in _tl for tok in _club_check)
+            if _has_intl and not _has_club:
+                print(f"[rights_matting] Hard-blocked international candidate for club kit_context: {_m.title}", flush=True)
+                continue
+            _filtered_club.append(_m)
+        combined = _filtered_club
 
     def _final_tier_key(m: EditorialPhotoMeta):
         tl = _norm_ascii(m.title)
@@ -1547,10 +1569,15 @@ def search_recent_background_candidates(
     if len(combined) < 3:
         _club_blob = " ".join(club_hints or []).lower()
         _broad_pool = [
+            "Anfield stadium Liverpool",
+            "Santiago Bernabeu stadium",
+            "Camp Nou stadium Barcelona",
+            "Etihad Stadium Manchester",
+            "Emirates Stadium London",
+            "Allianz Arena Munich",
+            "San Siro stadium Milan",
+            "Old Trafford stadium",
             "Wembley Stadium interior pitch",
-            "UEFA Champions League stadium pitch",
-            "football stadium pitch",
-            "soccer stadium stands",
         ]
         _club_stadium_fallbacks = [
             (("real madrid", "bernabeu"), "Santiago Bernabeu stadium interior crowd"),

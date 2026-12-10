@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Optional, Dict, List
 
 from .spring_baker import export_springs_js_snippet
 from .timeline_spec import TimelineManifest, ms_to_sec
@@ -238,13 +238,40 @@ def _caption_callback_js(end_sec: float, elem_id: str) -> str:
 
 
 
+_ACTIVE_COMPILE_DIR: Optional[Path] = None
+_ACTIVE_DURATION_SEC: float = 15.0
+
+
 def _bg_layers_html() -> str:
-    """Render 3 stacked Z1 full-bleed background layers for dynamic multi-scene crossfades."""
-    return (
-        '    <div class="z1-bg" id="z1-bg-0" style="background-image:url(\'assets/bg_1.jpg\');opacity:1;"></div>\n'
-        '    <div class="z1-bg" id="z1-bg-1" style="background-image:url(\'assets/bg_2.jpg\');opacity:0;"></div>\n'
-        '    <div class="z1-bg" id="z1-bg-2" style="background-image:url(\'assets/bg_3.jpg\');opacity:0;"></div>'
-    )
+    """Render 3 stacked Z1 full-bleed background layers (9:16 match video first, JPEG fallback)."""
+    dur = max(6.0, float(_ACTIVE_DURATION_SEC or 15.0))
+    seg = round(dur / 3.0, 3)
+    lines: list[str] = []
+    for idx in range(3):
+        op = "1" if idx == 0 else "0"
+        vid_rel = f"assets/bg_vid_{idx + 1}.mp4"
+        jpg_rel = f"assets/bg_{idx + 1}.jpg"
+        has_vid = (
+            _ACTIVE_COMPILE_DIR is not None
+            and (_ACTIVE_COMPILE_DIR / vid_rel).exists()
+            and (_ACTIVE_COMPILE_DIR / vid_rel).stat().st_size > 40_000
+        )
+        if has_vid:
+            t_start = round(max(0.0, idx * seg - (0.55 if idx > 0 else 0.0)), 3)
+            t_dur = round(seg + 1.2, 3)
+            lines.append(
+                f'    <video class="z1-bg z1-bg-video clip" id="z1-bg-{idx}" '
+                f'src="{vid_rel}" poster="{jpg_rel}" '
+                f'data-start="{t_start}" data-duration="{t_dur}" '
+                f'muted playsinline loop preload="auto" '
+                f'style="width:1080px;height:1920px;object-fit:cover;opacity:{op};"></video>'
+            )
+        else:
+            lines.append(
+                f'    <div class="z1-bg" id="z1-bg-{idx}" '
+                f'style="background-image:url(\'{jpg_rel}\');opacity:{op};"></div>'
+            )
+    return "\n".join(lines)
 
 
 def _hero_layers_html() -> str:
@@ -1688,6 +1715,7 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
 
 def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile validated manifest (F1..F6) into HyperFrames index.html."""
+    global _ACTIVE_COMPILE_DIR, _ACTIVE_DURATION_SEC
     od = Path(out_dir)
     od.mkdir(parents=True, exist_ok=True)
     compilers: Dict[str, object] = {
@@ -1701,7 +1729,12 @@ def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) ->
     fn = compilers.get(manifest.format_id)
     if fn is None:
         raise ValueError(f"HyperFrames HTML template not supported for format_id={manifest.format_id}")
-    html_str = fn(manifest)  # type: ignore[operator]
+    _ACTIVE_COMPILE_DIR = od
+    _ACTIVE_DURATION_SEC = float(manifest.duration_sec or 15.0)
+    try:
+        html_str = fn(manifest)  # type: ignore[operator]
+    finally:
+        _ACTIVE_COMPILE_DIR = None
     index_path = od / "index.html"
     index_path.write_text(html_str, encoding="utf-8")
     return index_path

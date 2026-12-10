@@ -34,6 +34,11 @@ from .drive_queue import upload_preview_and_queue
 from .geometry_gate import validate_manifest_geometry
 from .hf_compiler import compile_hyperframes_html
 from .lens_map_gen import generate_all_standard_lens_maps
+from .ai_visual_engine import (
+    fetch_match_background_videos,
+    generate_nano_banana_player_cutout,
+    get_gemini_api_key,
+)
 from .rights_matting import (
     download_direct_image_url,
     download_wikimedia_photo,
@@ -233,6 +238,34 @@ def _fetch_and_matte_array(
     ready: list[Path] = []
     seen_titles: set[str] = set()
 
+    # Code Sync v17.12: Tier-0 Nano Banana 3 native 2K transparent PNG player cutouts
+    if (
+        get_gemini_api_key()
+        and os.environ.get("V33_DISABLE_NB3", "").strip() != "1"
+        and queries
+        and not direct_url
+        and not wiki_file
+    ):
+        nb3_cache_dir = project_dir.parent / "_nb3_cutout_cache"
+        for idx, sp in enumerate(slot_paths):
+            if sp.exists() and is_valid_cutout(sp):
+                ready.append(sp)
+                continue
+            q_for_slot = queries[idx % len(queries)]
+            if generate_nano_banana_player_cutout(
+                player_query=q_for_slot,
+                club_hint=club_hint,
+                out_png=sp,
+                kit_context=kit_context,
+                photo_style=photo_style,
+                pose_idx=idx,
+                cache_dir=nb3_cache_dir,
+            ):
+                ready.append(sp)
+                manifest.payload["contains_synthetic_media"] = True
+        if len(ready) >= len(slot_paths):
+            return ready
+
     # Handle explicit direct_url or wiki_file for slot 0 if specified
     start_slot = 0
     if slot_paths and not slot_paths[0].exists() and (direct_url or wiki_file):
@@ -401,6 +434,17 @@ def _fetch_and_matte_array(
                 print(f"[render_pipeline] Rejected ghostly/invalid cutout: {meta.title}", flush=True)
                 slot_path.unlink(missing_ok=True)
                 continue
+            # Code Sync v17.10: If slot 0 failed and this slot would become the COVER (ready is empty),
+            # strictly enforce solo-front check so a 2-player tangled photo never becomes the cover.
+            if not ready:
+                ok_solo_fb, solo_fb_reason = verify_sharp_solo_front_cutout(slot_path)
+                if not ok_solo_fb:
+                    print(
+                        f"[render_pipeline] Rejected fallback cover candidate ({solo_fb_reason}): {meta.title}",
+                        flush=True,
+                    )
+                    slot_path.unlink(missing_ok=True)
+                    continue
             _record_used_wikimedia_title(project_dir, meta.title)
             seen_titles.add(meta.title.lower())
             ready.append(slot_path)
@@ -563,7 +607,25 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]
     fetched_bgs: list[Path] = []
 
-    if allow_network:
+    if allow_network and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
+        seg_clip_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / 3.0 + 1.5, 2))
+        vid_pairs = fetch_match_background_videos(
+            bg_queries=bg_queries,
+            club_hints=bg_clubs,
+            assets_dir=assets_dir,
+            num_clips=3,
+            clip_sec=seg_clip_sec,
+        )
+        for _vp, _jp in vid_pairs:
+            if _jp.exists() and _jp not in fetched_bgs:
+                fetched_bgs.append(_jp)
+        if vid_pairs:
+            print(
+                f"[render_pipeline] Video-First Z1 active: {len(vid_pairs)}x 9:16 (1080x1920) match clips ready.",
+                flush=True,
+            )
+
+    if allow_network and len(fetched_bgs) < len(bg_slots):
         used_titles = _load_used_wikimedia_titles(project_dir)
         pool_cands = search_recent_background_candidates(
             bg_queries=bg_queries,

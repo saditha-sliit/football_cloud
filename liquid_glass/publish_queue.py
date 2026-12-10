@@ -35,6 +35,7 @@ from .drive_queue import (
 from .engagement_engine import (
     add_to_playlist,
     build_deduplicated_chapters,
+    backfill_missing_seed_comments,
     post_seed_comment,
     process_cleanup_queue,
     run_viewer_reply_engine,
@@ -421,7 +422,20 @@ def run_publish_queue(
             )
 
             # 4. Seed / Pinned Engagement Comment & Playlist Routing
-            seed_cid = post_seed_comment(youtube, vid_id, seed_comment, dry_run=dry_run)
+            # Code Sync v17.11: Skip immediate commentThreads.insert on future-scheduled (private) uploads
+            # because YouTube API rejects comments on private videos; backfill_missing_seed_comments posts it once live.
+            _is_future_sched = False
+            if publish_at:
+                try:
+                    _pub_dt = datetime.fromisoformat(str(publish_at).replace("Z", "+00:00"))
+                    _is_future_sched = _pub_dt > datetime.now(timezone.utc)
+                except Exception:
+                    _is_future_sched = False
+            if _is_future_sched or privacy == "private":
+                print(f"[engagement] Deferring seed comment on scheduled/private video {vid_id} until live ({publish_at})")
+                seed_cid = None
+            else:
+                seed_cid = post_seed_comment(youtube, vid_id, seed_comment, dry_run=dry_run)
             playlist_ok = add_to_playlist(youtube, vid_id, playlist_id, dry_run=dry_run) if playlist_id else False
 
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -452,6 +466,18 @@ def run_publish_queue(
                 }
             )
 
+    # 4b. Code Sync v17.11: Backfill missing seed/pinned comments on any published videos now live
+    seed_backfill_report = backfill_missing_seed_comments(
+        youtube=youtube,
+        items=items,
+        channel_id=DEFAULT_CHANNEL_ID,
+        dry_run=dry_run,
+    )
+    if seed_backfill_report.get("changed") and not dry_run:
+        saved_bf = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
+        queue_fid = saved_bf["id"]
+        queue_link = saved_bf["webViewLink"]
+
     # 5. Viewer Reply & Nested Reply Engine pass
     reply_report = {}
     if run_replies:
@@ -480,6 +506,7 @@ def run_publish_queue(
         "published": published_results,
         "queue_url": queue_link,
         "cleanup": cleanup_report, "reschedule": reschedule_report,
+        "seed_comment_backfill": seed_backfill_report,
         "replies": reply_report,
     }
 

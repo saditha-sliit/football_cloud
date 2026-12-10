@@ -110,6 +110,97 @@ def post_seed_comment(
         return None
 
 
+def backfill_missing_seed_comments(
+    youtube,
+    items: List[Dict[str, Any]],
+    channel_id: str = "",
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Code Sync v17.11: Auto-post missing seed/pinned comments on published videos once they go public/unlisted.
+
+    YouTube Data API v3 rejects `commentThreads.insert` while a scheduled video is still `private`.
+    This pass checks all `status == "published"` queue entries with empty `seed_comment_id`, skips
+    still-private scheduled videos without wasting write quota, adopts any existing owner comment
+    to prevent duplicates, and posts the missing `pinned_comment` as soon as the video is live.
+    """
+    report: Dict[str, Any] = {
+        "posted": [],
+        "already_present": [],
+        "deferred_private": [],
+        "errors": [],
+        "changed": False,
+    }
+    candidates = [
+        it for it in items
+        if str(it.get("status") or "").lower() == "published"
+        and str(it.get("youtube_video_id") or "").strip()
+        and not str(it.get("seed_comment_id") or "").strip()
+        and str(it.get("pinned_comment") or it.get("seed_comment") or "").strip()
+    ]
+    if not candidates:
+        return report
+
+    vid_ids = [str(it["youtube_video_id"]).strip() for it in candidates]
+    status_map: Dict[str, str] = {}
+    if not dry_run:
+        try:
+            for i in range(0, len(vid_ids), 50):
+                batch = vid_ids[i:i + 50]
+                resp = youtube.videos().list(part="status", id=",".join(batch)).execute()
+                for v in resp.get("items", []):
+                    vid = str(v.get("id") or "")
+                    priv = str((v.get("status") or {}).get("privacyStatus") or "").lower()
+                    if vid:
+                        status_map[vid] = priv
+        except Exception as exc:
+            report["errors"].append(f"videos.list failed: {exc}")
+            print(f"[engagement] Seed backfill status check warning: {exc}", flush=True)
+            return report
+
+    for it in candidates:
+        vid = str(it["youtube_video_id"]).strip()
+        text = str(it.get("pinned_comment") or it.get("seed_comment") or "").strip()
+        priv = "public" if dry_run else status_map.get(vid, "")
+        if not dry_run and priv not in ("public", "unlisted"):
+            report["deferred_private"].append({"video_id": vid, "privacy": priv or "unknown"})
+            print(f"[engagement] Deferring seed comment on {vid} (privacy={priv or 'unknown'} — waiting until live)", flush=True)
+            continue
+
+        # Prevent duplicate owner seed comments if already posted manually or on an earlier run
+        existing_cid = ""
+        if not dry_run:
+            try:
+                tresp = youtube.commentThreads().list(
+                    part="snippet", videoId=vid, maxResults=10, order="time"
+                ).execute()
+                for th in tresp.get("items", []):
+                    top = (th.get("snippet") or {}).get("topLevelComment") or {}
+                    tsnip = top.get("snippet") or {}
+                    author_cid = ((tsnip.get("authorChannelId") or {}).get("value") or "").strip()
+                    if author_cid and channel_id and author_cid == channel_id:
+                        existing_cid = str(th.get("id") or "")
+                        break
+            except Exception as exc:
+                print(f"[engagement] Existing-comment check warning ({vid}): {exc}", flush=True)
+
+        if existing_cid:
+            it["seed_comment_id"] = existing_cid
+            report["already_present"].append({"video_id": vid, "comment_id": existing_cid})
+            report["changed"] = True
+            print(f"[engagement] Adopted existing owner seed comment on {vid} ({existing_cid})", flush=True)
+            continue
+
+        cid = post_seed_comment(youtube, vid, text, dry_run=dry_run)
+        if cid:
+            it["seed_comment_id"] = cid
+            report["posted"].append({"video_id": vid, "comment_id": cid})
+            report["changed"] = True
+        else:
+            report["errors"].append(f"post_seed_comment failed for {vid}")
+
+    return report
+
+
 def add_to_playlist(
     youtube,
     video_id: str,

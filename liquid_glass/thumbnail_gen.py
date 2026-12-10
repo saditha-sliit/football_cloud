@@ -27,6 +27,7 @@ from typing import Dict
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from .ai_visual_engine import generate_nano_banana_ctr_thumbnail, get_gemini_api_key
 from .timeline_spec import TimelineManifest
 
 MAX_COVER_BYTES = 2 * 1024 * 1024  # Keep < 2 MB for universal YouTube/mobile compatibility
@@ -139,13 +140,17 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     od.mkdir(parents=True, exist_ok=True)
     p = manifest.payload
 
-    bg_url = html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
+    nb3_art_path = od / "assets" / "thumb_nb3_art.png"
+    has_nb3_art = nb3_art_path.exists() and nb3_art_path.stat().st_size > 20_000
+    bg_url = "assets/thumb_nb3_art.png" if has_nb3_art else html.escape(str(p.get("bg_image", "assets/bg_stadium.jpg")))
     hero_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png"))
     left_url = html.escape(str(p.get("left_cutout", "")))
     right_url = html.escape(str(p.get("right_cutout", "")))
     is_versus = manifest.format_id == "F5" and bool(left_url) and bool(right_url)
 
-    if is_versus:
+    if has_nb3_art:
+        z3_cutout_html = ""
+    elif is_versus:
         z3_cutout_html = (
             '<div class="vs-aura-left"></div>\n'
             '    <div class="vs-aura-right"></div>\n'
@@ -168,6 +173,9 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     hero_badge = html.escape(raw_badge)
     headline_html = _style_headline_html(raw_headline)
     telemetry_html = html.escape(raw_telemetry.upper())
+    bg_inset = "0" if has_nb3_art else "-18px"
+    bg_filter = "contrast(1.04) saturate(1.06)" if has_nb3_art else "blur(3.5px) brightness(0.68) contrast(1.18) saturate(1.15)"
+    bg_transform = "none" if has_nb3_art else "scale(1.04)"
 
     thumb_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -191,10 +199,10 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
 
     /* Z1: Depth-of-field blurred & color-graded stadium backdrop so players pop cleanly */
     .z1-bg {{
-      position:absolute; inset:-18px;
+      position:absolute; inset:{bg_inset};
       background-size:cover; background-position:center; z-index:1;
-      filter:blur(3.5px) brightness(0.68) contrast(1.18) saturate(1.15);
-      transform:scale(1.04);
+      filter:{bg_filter};
+      transform:{bg_transform};
     }}
     /* Z2: Cinematic dark gradient scrim + stadium floodlight beam */
     .z2-vignette {{
@@ -535,6 +543,37 @@ def generate_multiplatform_covers(
     odir = Path(target_dir)
     odir.mkdir(parents=True, exist_ok=True)
     slug = manifest.slug
+    full_nb3_cover = os.environ.get("NANO_BANANA_FULL_COVER", "").strip() == "1"
+    nb3_art = bdir / "assets" / "thumb_nb3_art.png"
+    nb3_ready = nb3_art.exists() and nb3_art.stat().st_size > 20_000
+    if (
+        not nb3_ready
+        and get_gemini_api_key()
+        and os.environ.get("V33_DISABLE_NB3", "").strip() != "1"
+    ):
+        nb3_ready = generate_nano_banana_ctr_thumbnail(
+            manifest=manifest,
+            out_png=nb3_art,
+            full_cover_with_text=full_nb3_cover,
+        )
+        if nb3_ready:
+            manifest.payload["contains_synthetic_media"] = True
+
+    out_png = odir / f"{slug}_thumb_cover.png"
+    if out_png.is_dir():
+        shutil.rmtree(out_png, ignore_errors=True)
+    if nb3_ready and full_nb3_cover:
+        shutil.copy2(nb3_art, out_png)
+        _enforce_png_budget(out_png)
+        jpg_cover, jpg_carousel = _export_jpg_variants(out_png, odir, slug)
+        return {
+            "thumb_cover_png": str(out_png),
+            "thumb_cover_jpg": str(jpg_cover),
+            "carousel_slide1_4x5_jpg": str(jpg_carousel),
+            "png_bytes": str(out_png.stat().st_size),
+            "jpg_bytes": str(jpg_cover.stat().st_size),
+            "generator": "nano_banana_3_full",
+        }
 
     thumb_html = build_cover_html(manifest, bdir)
     thumb_assets = thumb_html.parent / "assets"
