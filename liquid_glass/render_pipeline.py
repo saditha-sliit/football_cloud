@@ -293,11 +293,10 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     if p.get("wikimedia_bg_query"):
         bg_queries.append(str(p["wikimedia_bg_query"]).strip())
     bg_queries.extend([
-        "Emirates Stadium night floodlights",
-        "Anfield stadium night floodlights",
-        "Camp Nou night floodlights",
-        "Allianz Arena night",
-        "football stadium night floodlights",
+        "UEFA Champions League stadium pitch night",
+        "football stadium pitch floodlights night",
+        "soccer stadium stands floodlights night",
+        "football stadium interior night match",
     ])
     bg_boost = p.get("bg_boost_keywords") or []
 

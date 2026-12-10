@@ -75,7 +75,7 @@ HARD_REJECT_TOKENS = (
     "museum", "museo", "ticket", "turnstile", "metro", "station", "parking", "sign",
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
-    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel", "laureus", "ea sports", "red carpet", "gala", "ceremony", "ballon d", "tuxedo", "suit", "dinner", "banquet", "award", "trophy", "selfie", "fan ", "fans ", "supporter", "back of", "from behind", "shirt back", "jersey back", "wax", "mannequin", "podium", "press conference", "presser", "interview", "ooredoo", "bib", "training", "warm-up", "warmup", "practice",
+    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel", "laureus", "ea sports", "red carpet", "gala", "ceremony", "ballon d", "tuxedo", "suit", "dinner", "banquet", "award", "trophy", "selfie", "fan ", "fans ", "supporter", "back of", "from behind", "shirt back", "jersey back", "wax", "mannequin", "podium", "press conference", "presser", "interview", "ooredoo", "bib", "training", "warm-up", "warmup", "warm up", "pre-match", "prematch", "practice", "substitute", "dugout", "tracksuit", "vest", "chasuble", "1dx 2616", "1dx 2618",
     "concert", "rammstein", "coldplay", "taylor swift", "beyonce", "adele", "celine", "dion", "microphone", "tour", "performance", "festival", "singer", "band", "stage", "music",
     "mosque", "masjid", "minaret", "church", "cathedral", "temple", "grave", "cemetery",
     "nfl", "american football", "touchdown", "yard line", "dolphins", "commanders", "falcons",
@@ -97,7 +97,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "hotel", "lobby", "reception", "entrance", "exit", "car park", "bus", "train", "subway",
     "vintage", "historic", "historical", "archive", "archival", "old ", "sepia", "postcard",
     "engraving", "sketch", "monochrome", "black and white", "holloway", "highbury",
-    "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park",
+    "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park", "import-500px", "aqui", "garden", "park ", "trees", "forest", "billboard", "big screen", "allianz arena by night",
     "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
     "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
@@ -183,13 +183,12 @@ def _strip_html(raw: str) -> str:
 
 
 def _extract_year(*texts: str) -> int:
-    best = 0
+    """Return year from earliest authoritative field (EXIF DateTimeOriginal -> title -> desc -> upload timestamp)."""
     for txt in texts:
-        for m in re.findall(r"\b(20[0-2]\d)\b", str(txt or "")):
-            yr = int(m)
-            if 2000 <= yr <= 2027 and yr > best:
-                best = yr
-    return best
+        years = [int(m) for m in re.findall(r"\b(20[0-2]\d)\b", str(txt or "")) if 2000 <= int(m) <= 2027]
+        if years:
+            return max(years)
+    return 0
 
 
 def _contains_hard_reject(text: str) -> bool:
@@ -551,8 +550,15 @@ def fetch_wikipedia_lead_portrait(
                 continue
             meta = fetch_wikimedia_file_by_title(file_title)
             if meta and meta.width >= 500 and meta.height >= 500:
-                _wt = _norm_ascii(meta.title)
-                if any(bad in _wt for bad in ("laureus", "tuxedo", "suit", "gala", "award", "trophy", "selfie", "brazil", "brasil", "england", "france", "spain", "germany", "world cup", "euro 20", "nations league", "olympic")):
+                _wt = _norm_ascii(f"{meta.title} {meta.attribution_line}")
+                if any(bad in _wt for bad in (
+                    "laureus", "tuxedo", "suit", "gala", "award", "trophy", "selfie",
+                    "brazil", "brasil", "selecao", "england", "france", "spain", "espana", "seleccion",
+                    "germany", "norway", "norge", "netherlands", "oranje", "portugal", "argentina",
+                    "italy", "belgium", "croatia", "egypt", "poland", "uruguay", "colombia", "morocco", "guinea", "guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast", "algeria", "tunisia", "japan", "afcon", "africa cup",
+                    "world cup", "euro 20", "eurocopa", "nations league", "national team", "olympic",
+                    "bib", "training", "warm-up", "warmup",
+                )):
                     print(f"[rights_matting] Skipping non-club/gala Wikipedia lead: {meta.title}", flush=True)
                     continue
                 if 0 < meta.photo_year <= 2022:
@@ -860,6 +866,11 @@ def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMet
         lic_url = _strip_html(ext.get("LicenseUrl", {}).get("value", ""))
         artist = _strip_html(ext.get("Artist", {}).get("value", "Wikimedia Commons"))
         dt_orig = _strip_html(ext.get("DateTimeOriginal", {}).get("value", ""))
+        cats_val = _strip_html(ext.get("Categories", {}).get("value", ""))
+        desc_val = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
+        if any(bad in _norm_ascii(f"{cats_val} {desc_val}") for bad in ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america", "laureus", "red carpet", "tuxedo")):
+            print(f"[rights_matting] Skipping international/gala file via metadata: {page.get('title')}", flush=True)
+            continue
         yr = _extract_year(dt_orig, str(page.get("title", "")), str(ii.get("timestamp", "")))
         return EditorialPhotoMeta(
             title=str(page.get("title", norm_title)),
@@ -925,15 +936,22 @@ def _rank_wikimedia_pages(
         lic_url = _strip_html(ext.get("LicenseUrl", {}).get("value", ""))
         artist = _strip_html(ext.get("Artist", {}).get("value", "Wikimedia Commons"))
         desc = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
+        cats = _strip_html(ext.get("Categories", {}).get("value", ""))
 
         if is_background:
-            if _contains_bg_reject(desc):
+            if _contains_bg_reject(desc) or _contains_bg_reject(cats):
                 continue
-            combined_bg_text = _norm_ascii(f"{title_raw} {desc}")
-            if not any(tok in combined_bg_text for tok in STADIUM_REQUIRED_TOKENS):
+            # Require a genuine stadium/arena/pitch token in the FILENAME itself (not just a poetic 500px caption)
+            title_norm_bg = _norm_ascii(title_raw)
+            strict_bg_title_tokens = (
+                "stadium", "estadio", "estadi", "arena", "camp nou", "bernabeu", "anfield", "san siro",
+                "emirates", "allianz", "etihad", "old trafford", "stamford bridge", "parc des princes",
+                "signal iduna", "westfalenstadion", "pitch", "stands", "tribuna", "gradas", "matchday",
+            )
+            if not any(tok in title_norm_bg for tok in strict_bg_title_tokens):
                 continue
         else:
-            if _contains_hard_reject(desc):
+            if _contains_hard_reject(desc) or _contains_hard_reject(cats):
                 continue
             if require_subject_match and not _matches_subject_name(title_raw, query):
                 continue
@@ -947,12 +965,24 @@ def _rank_wikimedia_pages(
         if is_background and 0 < yr < 2016:
             continue
         if not is_background:
-            comb_pl = _norm_ascii(f"{title_raw} {desc}")
+            comb_pl = _norm_ascii(f"{title_raw} {desc} {cats}")
+            title_cats_pl = _norm_ascii(f"{title_raw} {cats}")
             # Hard-reject very old player photos (<=2021)
             if 0 < yr <= 2021:
                 continue
             # Hard-reject international kit photos when club kit is required
             if kit_context == "club":
+                # Unconditional hard-reject when filename or Wikimedia Categories explicitly show an international match/team
+                _intl_unconditional = (
+                    "nations league", "national football team", "national association football team",
+                    "national team", "uefa euro", "euro 2024", "euro_2024", "euro 2025", "eurocopa",
+                    "world cup", "copa america", "olympic", "selecao", "seleccion",
+                    "bulgaria v spain", "france v spain", "spain v ", " v spain", " v france",
+                    " v brazil", " v norway", " v england", " v germany", " v portugal", " v argentina",
+                    "norway", "norge", "spain football team", "guinea", "guinee", "f g f guinee", "senegal", "nigeria", "ghana", "cameroon", "ivory coast", "cote d'ivoire", "afcon", "africa cup",
+                )
+                if any(t in title_cats_pl for t in _intl_unconditional):
+                    continue
                 _intl_hard = (
                     "brazil", "brasil", "selecao", "cbf", "england", "three lions",
                     "france national", "les bleus", "fff", "spain national", "seleccion",
@@ -965,7 +995,8 @@ def _rank_wikimedia_pages(
                     "liverpool", "bayern", "dortmund", "bvb", "inter", "chelsea",
                     "manchester united", "tottenham", "champions league", "premier league", "la liga", "bundesliga",
                 )
-                if any(t in comb_pl for t in _intl_hard) and not any(c in comb_pl for c in _club_override):
+                # Only allow _club_override if club appears in FILENAME or CATEGORIES (not a generic bio sentence in desc)
+                if any(t in comb_pl for t in _intl_hard) and not any(c in title_cats_pl for c in _club_override):
                     continue
                 # Hard-reject known OLD-CLUB kits for current stars
                 _boost_str = _norm_ascii(" ".join(boost_keywords or []))
