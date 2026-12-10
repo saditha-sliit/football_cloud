@@ -472,7 +472,15 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
         hero_ids = list(p.get("prebuilt_hero_drive_ids") or [])
     left_ids = list(p.get("prebuilt_left_drive_ids") or [])
     right_ids = list(p.get("prebuilt_right_drive_ids") or [])
-    bg_vid_ids = list(p.get("prebuilt_bg_video_drive_ids") or [])
+    bg_vid_entries: list[dict] = []
+    for seg in (p.get("prebuilt_bg_video_segments") or p.get("bg_video_segments") or []):
+        if isinstance(seg, dict) and str(seg.get("drive_id") or "").strip():
+            bg_vid_entries.append(seg)
+    if not bg_vid_entries:
+        for fid in (p.get("prebuilt_bg_video_drive_ids") or []):
+            if str(fid or "").strip():
+                bg_vid_entries.append({"drive_id": str(fid).strip(), "start_sec": 2.0})
+    bg_vid_ids = [str(e.get("drive_id") or "").strip() for e in bg_vid_entries]
     cover_id = str(p.get("prebuilt_cover_drive_id") or "").strip()
 
     out: Dict[str, Any] = {"heroes": [], "left": [], "right": [], "bg_jpegs": [], "cover": None}
@@ -528,20 +536,29 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
     if right_ids:
         out["right"] = _fetch_cutout_list(right_ids, "right")
 
-    if bg_vid_ids:
-        seg_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / 3.0 + 1.5, 2))
-        for idx, fid in enumerate(bg_vid_ids[:3], start=1):
-            fid = str(fid).strip()
+    if bg_vid_entries:
+        default_seg_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / max(1, min(5, len(bg_vid_entries))) + 1.5, 2))
+        for idx, entry in enumerate(bg_vid_entries[:5], start=1):
+            fid = str(entry.get("drive_id") or "").strip()
             if not fid:
                 continue
+            v_start = max(0.0, float(entry.get("start_sec") if entry.get("start_sec") is not None else 2.0))
+            if entry.get("end_sec") is not None and float(entry["end_sec"]) > v_start:
+                v_dur = max(2.0, float(entry["end_sec"]) - v_start)
+            else:
+                v_dur = float(entry.get("duration_sec") or default_seg_sec)
             raw_vid = assets_dir / f"_prebuilt_bg_raw_{idx}.mp4"
             out_mp4 = assets_dir / f"bg_vid_{idx}.mp4"
             out_jpg = assets_dir / f"bg_{idx}.jpg"
             try:
                 download_drive_file(drive, fid, raw_vid)
-                if _normalize_video_to_9x16(raw_vid, out_mp4, out_jpg, start_sec=0.5, clip_sec=seg_sec):
+                if _normalize_video_to_9x16(raw_vid, out_mp4, out_jpg, start_sec=v_start, clip_sec=v_dur):
                     out["bg_jpegs"].append(out_jpg)
-                    print(f"[render_pipeline] Loaded AGENT-STAGED 9:16 video {out_mp4.name} from Drive ({fid})", flush=True)
+                    print(
+                        f"[render_pipeline] Loaded AGENT-STAGED 9:16 video {out_mp4.name} from Drive "
+                        f"({fid} @ {v_start:.1f}s-{v_start + v_dur:.1f}s)",
+                        flush=True,
+                    )
             except Exception as exc:
                 print(f"[render_pipeline] Prebuilt bg_vid_{idx} Drive warning ({fid}): {exc}", flush=True)
             finally:
@@ -1007,6 +1024,11 @@ def run_pipeline(
     manifest = build_timeline_from_raw(raw)
 
     # 1. Hard Pre-Render Geometry, Angle, WCAG, AABB & Line-Fit Gate
+    _desc = str(manifest.description or "").strip()
+    _missing_tags = [t for t in ("#shorts", "#FootballShorts") if t.lower() not in _desc.lower()]
+    if _missing_tags:
+        manifest.description = (_desc + "\n\n" + " ".join(_missing_tags)).strip()
+        print(f"[render_pipeline] Auto-healed missing Shorts hashtags {_missing_tags} on {manifest.slug}", flush=True)
     gate_report = validate_manifest_geometry(manifest)
 
     # 2. Ensure SDF Lens Maps, Static Z2 Scrim, and Warm BPM-Locked Audio Assets exist
