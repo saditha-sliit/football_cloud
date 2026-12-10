@@ -720,7 +720,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
             "Wikimedia/Wikipedia fallback and single-image duplication are permanently disabled."
         )
     if not cutout_abs.exists():
-        if allow_network:
+        if allow_network and manifest.format_id != "F5":
             raise RuntimeError(
                 "CP22_GENERATED_HERO_ARRAY_REQUIRED: Missing generated hero_cutout; Wikimedia fallback is disabled."
             )

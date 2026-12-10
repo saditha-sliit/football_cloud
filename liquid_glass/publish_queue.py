@@ -137,6 +137,64 @@ def _fetch_recent_yt_titles(youtube, channel_id: str) -> List[str]:
         return []
 
 
+
+def _is_youtube_quota_available(youtube, channel_id: str) -> bool:
+    """1-unit YouTube Data API v3 pre-flight check before any upload or thumbnail write."""
+    if youtube is None:
+        return False
+    try:
+        youtube.channels().list(part="id", id=channel_id).execute()
+        return True
+    except Exception as exc:
+        if "quotaExceeded" in str(exc) or "quota" in str(exc).lower():
+            print(f"[publish_queue] QUOTA EXHAUSTED — pausing YouTube uploads/thumbnails until 08:00 UTC reset: {exc}")
+            return False
+        print(f"[publish_queue] Warning: quota pre-flight check returned non-quota error ({exc}); proceeding cautiously.")
+        return True
+
+
+def _backfill_missing_thumbnails(
+    youtube,
+    drive,
+    items: List[Dict[str, Any]],
+    tmp: Path,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Code Sync v17.38: Automatically apply missing custom covers to published/scheduled videos."""
+    from googleapiclient.http import MediaFileUpload
+
+    report: Dict[str, Any] = {"applied": [], "errors": [], "changed": False}
+    if dry_run or youtube is None:
+        return report
+
+    for it in items:
+        if str(it.get("status", "")).strip().lower() != "published":
+            continue
+        vid_id = str(it.get("youtube_video_id") or "").strip()
+        cover_id = str(it.get("drive_cover_id") or "").strip()
+        needs_bf = bool(it.get("needs_thumbnail_backfill")) or (it.get("thumbnail_applied") is False)
+        if not (vid_id and cover_id and needs_bf):
+            continue
+        cover_local = tmp / f"bf_{it.get('slug', vid_id)}_cover.jpg"
+        try:
+            download_drive_file(drive, cover_id, cover_local)
+            if not cover_local.exists():
+                continue
+            mime = "image/jpeg" if cover_local.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            thumb_media = MediaFileUpload(str(cover_local), mimetype=mime, resumable=False)
+            youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
+            it["thumbnail_applied"] = True
+            it["needs_thumbnail_backfill"] = False
+            report["applied"].append({"slug": it.get("slug"), "youtube_video_id": vid_id})
+            report["changed"] = True
+            print(f"[publish_queue] Thumbnail backfill SUCCEEDED for {vid_id} ({it.get('slug')})")
+        except Exception as exc:
+            report["errors"].append(f"{vid_id}: {exc}")
+            print(f"[publish_queue] Thumbnail backfill deferred for {vid_id}: {exc}")
+            if "quotaExceeded" in str(exc):
+                break
+    return report
+
 def _upload_and_set_thumb(
     youtube,
     mp4_path: Path,
@@ -147,7 +205,7 @@ def _upload_and_set_thumb(
     privacy_status: str,
     publish_at: str = "",
     notify_subscribers: bool = False,
-) -> str:
+) -> tuple[str, bool]:
     from googleapiclient.http import MediaFileUpload
 
     status_block: Dict[str, Any] = {
@@ -178,10 +236,11 @@ def _upload_and_set_thumb(
     vid_id = str(resp["id"])
     print(f"[publish_queue] Uploaded ({status_block['privacyStatus']}, notify={notify_subscribers}): https://youtu.be/{vid_id}")
 
+    thumb_applied = False
     if cover_path.exists():
         processed = False
         try:
-            for _ in range(24):  # up to 120s
+            for _ in range(18):  # up to 90s
                 status_resp = youtube.videos().list(part="processingDetails", id=vid_id).execute()
                 items = status_resp.get("items") or []
                 p_status = items[0].get("processingDetails", {}).get("processingStatus") if items else None
@@ -191,18 +250,19 @@ def _upload_and_set_thumb(
                 if p_status in {"failed", "terminated"}:
                     break
                 time.sleep(5)
+        except Exception as poll_exc:
+            print(f"[publish_queue] Warning: processingDetails poll warning for {vid_id} ({poll_exc}); attempting thumbnails.set directly.")
 
-            if processed:
-                mime = "image/jpeg" if cover_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
-                thumb_media = MediaFileUpload(str(cover_path), mimetype=mime, resumable=False)
-                youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
-                print(f"[publish_queue] thumbnails.set succeeded for {vid_id} ({cover_path.name})")
-            else:
-                print(f"[publish_queue] Warning: processingStatus did not reach succeeded for {vid_id}; Frame 0 active.")
+        try:
+            mime = "image/jpeg" if cover_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+            thumb_media = MediaFileUpload(str(cover_path), mimetype=mime, resumable=False)
+            youtube.thumbnails().set(videoId=vid_id, media_body=thumb_media).execute()
+            thumb_applied = True
+            print(f"[publish_queue] thumbnails.set succeeded for {vid_id} ({cover_path.name}, processed={processed})")
         except Exception as thumb_exc:
-            print(f"[publish_queue] Warning: thumbnail/processing poll failed for {vid_id} ({thumb_exc}); keeping uploaded video ID to prevent duplicate uploads.")
+            print(f"[publish_queue] Warning: thumbnails.set failed for {vid_id} ({thumb_exc}); flagged needs_thumbnail_backfill=True.")
 
-    return vid_id
+    return vid_id, thumb_applied
 
 
 
@@ -343,13 +403,24 @@ def run_publish_queue(
         elif st in ("approved", "pending"):
             print(f"[publish_queue] HARD-BLOCKED (NO_CP1_CP16_PASS) {slug}: {qa_reason}")
 
-    if not dry_run and youtube is not None:
+    quota_ok = True if dry_run else _is_youtube_quota_available(youtube, DEFAULT_CHANNEL_ID)
+    if not dry_run and youtube is not None and quota_ok:
         _sync_deleted_youtube_videos(youtube, items)
-    recent_yt_titles = [] if (dry_run or youtube is None) else _fetch_channel_live_and_scheduled_titles(youtube, DEFAULT_CHANNEL_ID)
+    recent_yt_titles = [] if (dry_run or youtube is None or not quota_ok) else _fetch_channel_live_and_scheduled_titles(youtube, DEFAULT_CHANNEL_ID)
     published_results: List[Dict[str, Any]] = []
+    thumb_backfill_report: Dict[str, Any] = {"applied": [], "errors": [], "changed": False}
 
     with tempfile.TemporaryDirectory(prefix="v33_pub_") as tmpdir:
         tmp = Path(tmpdir)
+        if not dry_run and youtube is not None and quota_ok:
+            thumb_backfill_report = _backfill_missing_thumbnails(youtube, drive, items, tmp, dry_run=dry_run)
+            if thumb_backfill_report.get("changed"):
+                saved_tb = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
+                queue_fid = saved_tb["id"]
+                queue_link = saved_tb["webViewLink"]
+        if not quota_ok and targets:
+            print(f"[publish_queue] Skipping {len(targets)} approved upload(s) because YouTube API quota is exhausted (resets 08:00 UTC / 13:30 SLST).")
+            targets = []
         for item in targets:
             slug = str(item["slug"])
             title = str(item["title"])
@@ -419,7 +490,7 @@ def run_publish_queue(
                 continue
 
             # 3. Upload Video + Thumbnail
-            vid_id = _upload_and_set_thumb(
+            vid_id, thumb_applied = _upload_and_set_thumb(
                 youtube=youtube,
                 mp4_path=mp4_local,
                 cover_path=cover_local,
@@ -459,6 +530,8 @@ def run_publish_queue(
             item["youtube_video_id"] = vid_id
             item["youtube_url"] = f"https://youtu.be/{vid_id}"
             item["published_at"] = now_iso
+            item["thumbnail_applied"] = bool(thumb_applied)
+            item["needs_thumbnail_backfill"] = not bool(thumb_applied)
 
             saved = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
             queue_fid = saved["id"]
@@ -514,6 +587,8 @@ def run_publish_queue(
 
     return {
         "published": published_results,
+        "quota_ok": quota_ok,
+        "thumbnail_backfill": thumb_backfill_report,
         "queue_url": queue_link,
         "cleanup": cleanup_report, "reschedule": reschedule_report,
         "seed_comment_backfill": seed_backfill_report,
