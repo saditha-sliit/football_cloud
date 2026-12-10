@@ -698,6 +698,8 @@ def fetch_match_background_videos(
     assets_dir: Path,
     num_clips: int = 3,
     clip_sec: float = 5.5,
+    bg_video_urls: Optional[Sequence[Any]] = None,
+    strict_agent_only: bool = False,
 ) -> list[Tuple[Path, Path]]:
     """Fetch & normalize up to `num_clips` 9:16 (1080x1920) football match/fan-cam videos.
 
@@ -731,6 +733,35 @@ def fetch_match_background_videos(
             ready.append((vp, jp))
     if len(ready) >= num_clips:
         return ready[:num_clips]
+
+    # Tier 0 (v17.17): Agent-selected explicit YouTube/video URLs with optional start_sec/duration_sec
+    if bg_video_urls:
+        for u_idx, entry in enumerate(bg_video_urls):
+            if len(ready) >= num_clips:
+                break
+            if isinstance(entry, dict):
+                v_url = str(entry.get("url") or "").strip()
+                v_start = float(entry.get("start_sec") or 3.0)
+                v_dur = float(entry.get("duration_sec") or clip_sec)
+            else:
+                v_url = str(entry or "").strip()
+                v_start = 3.0
+                v_dur = clip_sec
+            if not v_url:
+                continue
+            slot_idx = len(ready) + 1
+            out_mp4 = assets_dir / f"bg_vid_{slot_idx}.mp4"
+            out_jpg = assets_dir / f"bg_{slot_idx}.jpg"
+            raw_mp4 = tmp_dir / f"agent_url_{u_idx}.mp4"
+            if _download_youtube_video_clip(v_url, raw_mp4):
+                if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=max(0.0, v_start), clip_sec=v_dur):
+                    ready.append((out_mp4, out_jpg))
+                    print(f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from agent URL ({v_url[:60]})", flush=True)
+            raw_mp4.unlink(missing_ok=True)
+
+    if strict_agent_only:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return ready
 
     # Tier 1: YouTube fan-cam / stadium atmosphere clips via yt-dlp
     candidates: list[dict[str, Any]] = []

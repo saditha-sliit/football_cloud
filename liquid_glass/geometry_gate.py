@@ -158,8 +158,12 @@ def validate_public_metadata(manifest: TimelineManifest) -> List[str]:
 
     # Format-specific completeness gates (Code Sync v17.6: prevent Barca/Bayern template default leaks)
     if manifest.format_id == "F2":
-        if not str(p.get("speaker_name") or "").strip() or not str(p.get("quote_text") or "").strip():
-            errors.append("CP16_F2_MISSING_QUOTE: F2 requires non-empty payload.speaker_name and payload.quote_text.")
+        if not str(p.get("speaker_name") or "").strip() or not (str(p.get("quote_text") or "").strip() or str(p.get("quote_clause_1") or "").strip()):
+            errors.append("CP16_F2_MISSING_QUOTE: F2 requires non-empty payload.speaker_name and quote_text/quote_clause_1.")
+        qsrc = str(p.get("quote_source") or "").strip().lower()
+        story_blob = f"{manifest.title} {manifest.slug} {p.get('club_hint', '')}".lower()
+        if "fc barcelona press conference" in qsrc and not any(k in story_blob for k in ("barcelona", "barca", "flick", "yamal", "raphinha")):
+            errors.append("CP12_F2_STALE_SOURCE: F2 quote_source leaked hardcoded FC Barcelona Press Conference on a non-Barcelona story.")
     elif manifest.format_id == "F4":
         if not isinstance(p.get("standings_rows"), list) or len(p.get("standings_rows", [])) < 4:
             errors.append("CP16_F4_MISSING_TABLE: F4 requires at least 4 payload.standings_rows.")

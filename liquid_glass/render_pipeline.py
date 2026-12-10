@@ -35,6 +35,7 @@ from .geometry_gate import validate_manifest_geometry
 from .hf_compiler import compile_hyperframes_html
 from .lens_map_gen import generate_all_standard_lens_maps
 from .ai_visual_engine import (
+    _normalize_video_to_9x16,
     fetch_match_background_videos,
     generate_nano_banana_player_cutout,
     get_gemini_api_key,
@@ -459,6 +460,109 @@ def _fetch_and_matte_array(
     return ready
 
 
+def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Path) -> Dict[str, Any]:
+    """Code Sync v17.17 (Zero-API Agent-Driven Visuals):
+    Download pre-generated Nano Banana 3 hero cutouts, cover thumbnail, and/or prebuilt Z1 video clips
+    directly from Google Drive using the existing Drive service account — ZERO GEMINI_API_KEY needed!
+    """
+    p = manifest.payload
+    hero_ids = list(p.get("prebuilt_hero_drive_ids") or [])
+    left_ids = list(p.get("prebuilt_left_drive_ids") or [])
+    right_ids = list(p.get("prebuilt_right_drive_ids") or [])
+    bg_vid_ids = list(p.get("prebuilt_bg_video_drive_ids") or [])
+    cover_id = str(p.get("prebuilt_cover_drive_id") or "").strip()
+
+    out: Dict[str, Any] = {"heroes": [], "left": [], "right": [], "bg_jpegs": [], "cover": None}
+    if not (hero_ids or left_ids or right_ids or bg_vid_ids or cover_id):
+        return out
+
+    try:
+        from .drive_queue import get_drive_service, download_drive_file
+        drive = get_drive_service()
+    except Exception as exc:
+        print(f"[render_pipeline] Prebuilt Drive asset download skipped (no Drive auth): {exc}", flush=True)
+        return out
+
+    assets_dir = project_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    from PIL import Image as _PILImage, ImageOps as _ImageOps
+
+    def _fetch_cutout_list(file_ids: list[str], prefix: str) -> list[Path]:
+        saved: list[Path] = []
+        for idx, fid in enumerate(file_ids[:3], start=1):
+            fid = str(fid).strip()
+            if not fid:
+                continue
+            raw_tmp = assets_dir / f"_prebuilt_{prefix}_{idx}.raw"
+            dest_png = assets_dir / f"{prefix}_{idx}.png"
+            try:
+                download_drive_file(drive, fid, raw_tmp)
+                im = _PILImage.open(raw_tmp)
+                has_alpha = False
+                if im.mode == "RGBA":
+                    alpha_ext = im.getchannel("A").getextrema()
+                    if alpha_ext and alpha_ext[0] < 245:
+                        has_alpha = True
+                if has_alpha:
+                    im.save(dest_png, format="PNG")
+                else:
+                    matte_subject_birefnet(raw_tmp, dest_png)
+                raw_tmp.unlink(missing_ok=True)
+                if dest_png.exists() and dest_png.stat().st_size > 2000:
+                    saved.append(dest_png)
+                    print(f"[render_pipeline] Loaded AGENT-GENERATED {dest_png.name} from Drive ({fid})", flush=True)
+            except Exception as exc:
+                print(f"[render_pipeline] Prebuilt {prefix}_{idx} Drive download warning ({fid}): {exc}", flush=True)
+                raw_tmp.unlink(missing_ok=True)
+        return saved
+
+    if hero_ids:
+        out["heroes"] = _fetch_cutout_list(hero_ids, "hero")
+        if out["heroes"]:
+            manifest.payload["contains_synthetic_media"] = True
+    if left_ids:
+        out["left"] = _fetch_cutout_list(left_ids, "left")
+    if right_ids:
+        out["right"] = _fetch_cutout_list(right_ids, "right")
+
+    if bg_vid_ids:
+        seg_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / 3.0 + 1.5, 2))
+        for idx, fid in enumerate(bg_vid_ids[:3], start=1):
+            fid = str(fid).strip()
+            if not fid:
+                continue
+            raw_vid = assets_dir / f"_prebuilt_bg_raw_{idx}.mp4"
+            out_mp4 = assets_dir / f"bg_vid_{idx}.mp4"
+            out_jpg = assets_dir / f"bg_{idx}.jpg"
+            try:
+                download_drive_file(drive, fid, raw_vid)
+                if _normalize_video_to_9x16(raw_vid, out_mp4, out_jpg, start_sec=0.5, clip_sec=seg_sec):
+                    out["bg_jpegs"].append(out_jpg)
+                    print(f"[render_pipeline] Loaded AGENT-STAGED 9:16 video {out_mp4.name} from Drive ({fid})", flush=True)
+            except Exception as exc:
+                print(f"[render_pipeline] Prebuilt bg_vid_{idx} Drive warning ({fid}): {exc}", flush=True)
+            finally:
+                raw_vid.unlink(missing_ok=True)
+
+    if cover_id:
+        raw_cov = assets_dir / "_prebuilt_cover.raw"
+        cov_jpg = assets_dir / "prebuilt_cover.jpg"
+        try:
+            download_drive_file(drive, cover_id, raw_cov)
+            im = _PILImage.open(raw_cov).convert("RGB")
+            im = _ImageOps.fit(im, (1080, 1920), method=_PILImage.Resampling.LANCZOS)
+            im.save(cov_jpg, format="JPEG", quality=94)
+            out["cover"] = cov_jpg
+            manifest.payload["contains_synthetic_media"] = True
+            print(f"[render_pipeline] Loaded AGENT-GENERATED 9:16 cover from Drive ({cover_id})", flush=True)
+        except Exception as exc:
+            print(f"[render_pipeline] Prebuilt cover Drive warning ({cover_id}): {exc}", flush=True)
+        finally:
+            raw_cov.unlink(missing_ok=True)
+
+    return out
+
+
 def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, allow_network: bool) -> None:
     """Fetch recent multi-source character cutout arrays (hero_1..3) and topic backgrounds (bg_1..3)."""
     assets_dir = project_dir / "assets"
@@ -499,8 +603,10 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         if hp:
             subj_queries.append(f"{hp} {hc}".strip())
 
-    fetched_heroes: list[Path] = []
-    if allow_network and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
+    strict_agent = bool(p.get("strict_agent_assets", False))
+    prebuilt = _download_prebuilt_drive_assets(manifest, project_dir) if allow_network else {"heroes": [], "left": [], "right": [], "bg_jpegs": [], "cover": None}
+    fetched_heroes: list[Path] = list(prebuilt["heroes"])
+    if allow_network and not fetched_heroes and not strict_agent and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
         fetched_heroes = _fetch_and_matte_array(
             project_dir=project_dir,
             slot_paths=hero_slots,
@@ -545,8 +651,8 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
             s_query = str(p.get(q_key, "")).strip()
             s_file = str(p.get(file_key, "")).strip()
             s_club = str(p.get(club_key) or club_hint).strip()
-            fetched_side: list[Path] = []
-            if allow_network and (s_query or s_file):
+            fetched_side: list[Path] = list(prebuilt.get(side) or [])
+            if allow_network and not fetched_side and not strict_agent and (s_query or s_file):
                 fetched_side = _fetch_and_matte_array(
                     project_dir=project_dir,
                     slot_paths=s_slots,
@@ -605,16 +711,18 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         bg_clubs.append(club_hint)
 
     bg_slots = [assets_dir / "bg_1.jpg", assets_dir / "bg_2.jpg", assets_dir / "bg_3.jpg"]
-    fetched_bgs: list[Path] = []
+    fetched_bgs: list[Path] = list(prebuilt["bg_jpegs"])
 
-    if allow_network and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
+    if allow_network and len(fetched_bgs) < len(bg_slots) and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
         seg_clip_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / 3.0 + 1.5, 2))
         vid_pairs = fetch_match_background_videos(
             bg_queries=bg_queries,
             club_hints=bg_clubs,
             assets_dir=assets_dir,
-            num_clips=3,
+            num_clips=max(1, len(bg_slots) - len(fetched_bgs)),
             clip_sec=seg_clip_sec,
+            bg_video_urls=p.get("bg_video_urls"),
+            strict_agent_only=strict_agent,
         )
         for _vp, _jp in vid_pairs:
             if _jp.exists() and _jp not in fetched_bgs:
@@ -625,7 +733,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                 flush=True,
             )
 
-    if allow_network and len(fetched_bgs) < len(bg_slots):
+    if allow_network and not strict_agent and len(fetched_bgs) < len(bg_slots):
         used_titles = _load_used_wikimedia_titles(project_dir)
         pool_cands = search_recent_background_candidates(
             bg_queries=bg_queries,
@@ -942,6 +1050,15 @@ def run_pipeline(
         output_dir=root / "output" / "covers",
         use_hyperframes=(not dry_run_compile_only),
     )
+    _prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
+    if _prebuilt_cov.exists():
+        from PIL import Image as _CovIm
+        _dst_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
+        _dst_png = Path(str(cover_meta["thumb_cover_png"]))
+        _dst_jpg.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_prebuilt_cov, _dst_jpg)
+        _CovIm.open(_prebuilt_cov).save(_dst_png, format="PNG")
+        print(f"[render_pipeline] Applied AGENT-GENERATED 9:16 cover -> {_dst_jpg.name}", flush=True)
     manifest.payload["cover_metadata"] = cover_meta
     manifest.save_json(build_dir / "locked_timeline_manifest.json")
 

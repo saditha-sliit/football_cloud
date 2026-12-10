@@ -853,10 +853,26 @@ def _compile_format2_html(manifest: TimelineManifest) -> str:
     bg_url = html.escape(str(p.get("bg_image", "assets/bg_presser.jpg")))
     portrait_url = html.escape(str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/portrait_cutout.png"))
     header_title = html.escape(str(p.get("header_title", "POST-MATCH PRESSER • DEC 2026")))
-    speaker = html.escape(str(p.get("speaker_name", "HANSI FLICK • BARCELONA")))
-    clause1 = html.escape(str(p.get("quote_clause_1", "")))
-    clause2 = html.escape(str(p.get("quote_clause_2", "")))
-    source_note = html.escape(str(p.get("quote_source", "FC Barcelona Press Conference • Dec 2026")))
+    speaker = html.escape(str(p.get("speaker_name") or p.get("speaker") or "OFFICIAL QUOTE"))
+    raw_c1 = str(p.get("quote_clause_1") or "").strip()
+    raw_c2 = str(p.get("quote_clause_2") or "").strip()
+    if not raw_c1 and not raw_c2:
+        qt = str(p.get("quote_text") or p.get("quote") or "").strip().strip('"“”')
+        if qt:
+            words = qt.split()
+            mid = max(1, len(words) // 2)
+            raw_c1 = " ".join(words[:mid])
+            raw_c2 = " ".join(words[mid:])
+    clause1 = html.escape(raw_c1)
+    clause2 = html.escape(raw_c2)
+    raw_src = str(
+        p.get("quote_source")
+        or p.get("source_attribution")
+        or p.get("context_line")
+        or p.get("speaker_role")
+        or "Official Press Conference • Dec 2026"
+    ).strip()
+    source_note = html.escape(raw_src)
     reaction_cta = html.escape(str(p.get("reaction_cta", "FAIR OR DELUSIONAL?")))
 
     springs_js = export_springs_js_snippet()

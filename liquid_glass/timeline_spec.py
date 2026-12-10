@@ -6,6 +6,7 @@ in integer milliseconds inside one validated dataclass manifest so HyperFrames/G
 """
 
 from __future__ import annotations
+import re
 
 from dataclasses import asdict, dataclass, field
 import json
@@ -1156,6 +1157,13 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
         "wikimedia_right_query",
         "left_club_hint",
         "right_club_hint",
+        "strict_agent_assets",
+        "prebuilt_hero_drive_ids",
+        "prebuilt_left_drive_ids",
+        "prebuilt_right_drive_ids",
+        "prebuilt_cover_drive_id",
+        "prebuilt_bg_video_drive_ids",
+        "bg_video_urls",
     )
     for k in hoist_keys:
         if k in norm and norm[k] and not payload.get(k):
@@ -1171,6 +1179,26 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
             payload["context_line"] = payload["subline"]
         if not payload.get("kicker_pill") and payload.get("kicker"):
             payload["kicker_pill"] = payload["kicker"]
+        if not payload.get("quote_source"):
+            src_val = (
+                payload.get("source_attribution")
+                or payload.get("context_line")
+                or payload.get("speaker_role")
+            )
+            if src_val:
+                payload["quote_source"] = str(src_val).strip()
+        if payload.get("quote_text") and not str(payload.get("quote_clause_1") or "").strip():
+            qt = str(payload["quote_text"]).strip().strip('"“”')
+            parts = [s.strip() for s in re.split(r'(?<=[.!?—;])\s+', qt) if s.strip()]
+            if len(parts) >= 2:
+                half = max(1, len(parts) // 2)
+                payload["quote_clause_1"] = " ".join(parts[:half])
+                payload["quote_clause_2"] = " ".join(parts[half:])
+            else:
+                words = qt.split()
+                mid = max(1, len(words) // 2)
+                payload["quote_clause_1"] = " ".join(words[:mid])
+                payload["quote_clause_2"] = " ".join(words[mid:])
         if not payload.get("subject_queries") and payload.get("speaker_name"):
             sp = str(payload["speaker_name"]).strip()
             ch = str(payload.get("club_hint") or "").strip()
