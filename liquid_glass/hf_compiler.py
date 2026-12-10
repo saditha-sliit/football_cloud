@@ -575,7 +575,13 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     meter_steps = p.get("meter_steps") or (["RUMOR", "REPORTED", "AGREED", "OFFICIAL"] if _is_transfer else ["BUILD-UP", "MOMENTUM", "DECISIVE", "FULL-TIME"])
     meter_steps_html = "".join(f"<span>{html.escape(str(s).upper())}</span>" for s in meter_steps[:4])
     f1_tactical_svg = render_f1_tactical_svg(manifest)
-    certainty_stage = int(p.get("certainty_stage", 1))
+    _cs_raw = p.get("certainty_stage", 1)
+    if isinstance(_cs_raw, (int, float)):
+        certainty_stage = int(_cs_raw)
+    else:
+        _cs_str = str(_cs_raw or "").strip().upper()
+        _cs_map = {"RUMOR": 0, "RUMOUR": 0, "BUILD-UP": 0, "REPORTED": 1, "TALKS": 1, "MOMENTUM": 1, "AGREED": 2, "ADVANCED": 2, "DECISIVE": 2, "OFFICIAL": 3, "CONFIRMED": 3, "FULL-TIME": 3, "DONE": 3}
+        certainty_stage = int(_cs_str) if _cs_str.isdigit() else _cs_map.get(_cs_str, 1)
     quote_text = html.escape(str(p.get("quote_text", "")))
     quote_source = html.escape(str(p.get("quote_source", "Per Spanish Reports • Dec 2026")))
     tactical_role = html.escape(str(p.get("tactical_role", "TARGET #9 • CAMP NOU")))
@@ -1556,9 +1562,12 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
     away_team = html.escape(str(p.get("away_team", "BAYERN")))
     home_score = html.escape(str(p.get("home_score", "4")))
     away_score = html.escape(str(p.get("away_score", "1")))
-    xg_line = html.escape(str(p.get("xg_summary", "xG: 2.84 — 1.12  •  BIG CHANCES: 5 — 1")))
-    motm = html.escape(str(p.get("motm_badge", "MOTM: RAPHINHA (9.6)")))
-    reaction_cta = html.escape(str(p.get("reaction_cta", "STATEMENT WIN OR BAYERN COLLAPSE?")))
+    _hxg = p.get("home_xg") or p.get("xg_home")
+    _axg = p.get("away_xg") or p.get("xg_away")
+    _default_xg = f"xG: {_hxg} — {_axg}" if (_hxg and _axg) else "FULL-TIME MATCH PULSE"
+    xg_line = html.escape(str(p.get("xg_summary") or _default_xg))
+    motm = html.escape(str(p.get("motm_badge") or p.get("motm_label") or p.get("tactical_role") or "FULL-TIME VERDICT"))
+    reaction_cta = html.escape(str(p.get("reaction_cta") or p.get("cta_text") or p.get("verdict_question") or "WHO TAKES THE EDGE?"))
 
     springs_js = export_springs_js_snippet()
     svg_defs = _build_svg_lens_defs(manifest)

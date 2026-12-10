@@ -97,7 +97,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "hotel", "lobby", "reception", "entrance", "exit", "car park", "bus", "train", "subway",
     "vintage", "historic", "historical", "archive", "archival", "old ", "sepia", "postcard",
     "engraving", "sketch", "monochrome", "black and white", "holloway", "highbury",
-    "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park", "import-500px", "aqui", "garden", "park ", "trees", "forest", "billboard", "big screen", "allianz arena by night", "bmw tower", "skyscraper", "office building",
+    "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park", "import-500px", "aqui", "garden", "park ", "trees", "forest", "billboard", "big screen", "allianz arena by night", "bmw tower", "skyscraper", "office building", "kleedkamer", "dressing room", "locker room", "parking", "car park", "scaffolding", "construction", "bombonera", "boca juniors",
     "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
     "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",

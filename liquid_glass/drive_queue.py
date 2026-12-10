@@ -67,7 +67,7 @@ def ensure_review_folder(drive, parent_folder_id: str, folder_name: str = REVIEW
         f"'{parent_folder_id}' in parents and name = '{folder_name}' "
         "and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
     )
-    res = drive.files().list(q=q, pageSize=5, fields="files(id, name, webViewLink)").execute()
+    res = drive.files().list(q=q, pageSize=5, orderBy="modifiedTime desc", fields="files(id, name, webViewLink)").execute()
     files = res.get("files") or []
     if files:
         return str(files[0]["id"])
