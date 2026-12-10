@@ -101,6 +101,7 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "buitenkant", "voorzijde", "ingang", "hoofdingang", "parkeer", "gevel", "straat", "verkeer",
     "parked", "car ", "cars", "vehicle", "driveway", "side entrance", "main entrance",
     "empty seats", "empty stand", "no crowd", "closed stadium", "tour ", "stadium tour",
+    "in may 2024", "in june 2024", "in july 2024", "empty stadium", "empty pitch", "no fans", "daylight",
     "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
     "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
@@ -537,6 +538,7 @@ def fetch_wikipedia_lead_portrait(
     query: str,
     exclude_titles: Optional[Set[str]] = None,
     allow_relaxed: bool = False,
+    allow_older_club: bool = False,
 ) -> Optional[EditorialPhotoMeta]:
     """Fetch the canonical high-res Wikipedia infobox face/upper-body portrait (100% identity lock)."""
     canon = _resolve_wikipedia_player_title(query)
@@ -583,7 +585,7 @@ def fetch_wikipedia_lead_portrait(
                 if not allow_relaxed and any(bad in _wt for bad in _intl_bad):
                     print(f"[rights_matting] Skipping non-club/gala Wikipedia lead: {meta.title}", flush=True)
                     continue
-                min_lead_yr = 2017 if allow_relaxed else 2022
+                min_lead_yr = 2017 if allow_relaxed else (2018 if allow_older_club else 2022)
                 if 0 < meta.photo_year <= min_lead_yr:
                     print(f"[rights_matting] Skipping old ({meta.photo_year}) Wikipedia lead: {meta.title}", flush=True)
                     continue
@@ -1430,6 +1432,7 @@ def search_recent_character_candidates(
                 query=query,
                 exclude_titles=excluded,
                 allow_relaxed=(kit_context != "club"),
+                allow_older_club=(kit_context == "club"),
             )
             if rel_lead:
                 _add([rel_lead])

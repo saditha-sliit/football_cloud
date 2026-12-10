@@ -44,6 +44,7 @@ from .rights_matting import (
     is_valid_cutout,
     matte_subject_birefnet,
     rank_solo_front_candidates,
+    _matches_subject_name,
     search_recent_background_candidates,
     search_recent_character_candidates,
     search_wikimedia_editorial_candidates,
@@ -175,17 +176,18 @@ def _resolve_club_atmosphere(manifest, club_hint: str = ""):
         "San Siro": ["Stadio Giuseppe Meazza"],
         "Metropolitano Stadium": ["Estadio Metropolitano", "Wanda Metropolitano"],
     }
-    for club in clubs:
+    # Code Sync v17.5: Lock auto-atmosphere to PRIMARY/HOME club (clubs[:1]) with night/crowd queries
+    for club in clubs[:1]:
         venue = _OPTIONAL_VENUE_ENRICHMENT.get(club.lower(), f"{club} stadium")
         boost.extend([club.lower(), venue.lower()])
         queries.extend([
-            f"{venue} stadium",
-            f"{venue} pitch",
-            f"{venue} crowd",
+            f"{venue} night floodlights crowd",
+            f"{venue} matchday fans atmosphere",
+            f"{venue} packed stands crowd",
         ])
         for alias in _VENUE_ALIASES.get(venue, []):
             boost.append(alias.lower())
-            queries.extend([f"{alias} stadium", f"{alias} pitch"])
+            queries.extend([f"{alias} night crowd", f"{alias} matchday fans"])
 
     return queries, clubs, boost
 
@@ -301,8 +303,15 @@ def _fetch_and_matte_array(
             selected_front = False
             fallback_cutout = assets_dir / f"fallback_{slot_path.stem}.png"
             fallback_meta = None
+            allow_sec = bool(manifest.payload.get("allow_secondary_cover", False))
             for f_idx, meta in enumerate(solo_front_pool):
                 if meta.title.lower() in seen_titles:
+                    continue
+                if primary_q and not allow_sec and not _matches_subject_name(meta.title, primary_q):
+                    print(
+                        f"[render_pipeline] Skipping non-primary cover candidate '{meta.title}' for primary '{primary_q}'",
+                        flush=True,
+                    )
                     continue
                 raw_tmp = assets_dir / f"raw_{slot_path.stem}_solo_{f_idx}.img"
                 if not download_wikimedia_photo(meta, raw_tmp):
@@ -423,12 +432,21 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     hero_slots = [assets_dir / "hero_1.png", assets_dir / "hero_2.png", assets_dir / "hero_3.png"]
 
     subj_queries: list[str] = []
-    if isinstance(p.get("subject_queries"), list):
-        subj_queries.extend([str(q).strip() for q in p["subject_queries"] if str(q).strip()])
+    for key in ("subject_queries", "hero_queries"):
+        if isinstance(p.get(key), list):
+            for q in p[key]:
+                qs = str(q).strip()
+                if qs and qs not in subj_queries:
+                    subj_queries.append(qs)
     if p.get("wikimedia_subject_query"):
         q0 = str(p["wikimedia_subject_query"]).strip()
         if q0 and q0 not in subj_queries:
             subj_queries.insert(0, q0)
+    if not subj_queries and p.get("hero_player"):
+        hp = str(p["hero_player"]).strip()
+        hc = str(p.get("hero_club") or club_hint or "").strip()
+        if hp:
+            subj_queries.append(f"{hp} {hc}".strip())
 
     fetched_heroes: list[Path] = []
     if allow_network and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
@@ -505,13 +523,19 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     bg_rel = str(p.get("bg_image", "assets/bg_stadium.jpg"))
     bg_abs = project_dir / bg_rel
     bg_queries: list[str] = []
-    if isinstance(p.get("wikimedia_bg_queries"), list):
-        bg_queries.extend([str(q).strip() for q in p["wikimedia_bg_queries"] if str(q).strip()])
+    for key in ("wikimedia_bg_queries", "bg_queries"):
+        if isinstance(p.get(key), list):
+            for q in p[key]:
+                qs = str(q).strip()
+                if qs and qs not in bg_queries:
+                    bg_queries.append(qs)
     if p.get("wikimedia_bg_query"):
-        bg_queries.append(str(p["wikimedia_bg_query"]).strip())
+        q0 = str(p["wikimedia_bg_query"]).strip()
+        if q0 and q0 not in bg_queries:
+            bg_queries.insert(0, q0)
     club_atmo_queries, auto_bg_clubs, auto_bg_boost = _resolve_club_atmosphere(manifest, club_hint=club_hint)
-    # Club-matched crowded stadium, tunnel, dressing room, bench & trophy queries FIRST
-    bg_queries = club_atmo_queries + bg_queries
+    # Code Sync v17.5: Explicit manifest venue/crowd queries FIRST, then primary-club atmosphere
+    bg_queries = bg_queries + [q for q in club_atmo_queries if q not in bg_queries]
     bg_queries.extend([
         "UEFA Champions League stadium matchday crowd night",
         "football stadium packed stands fans floodlights night",

@@ -128,6 +128,34 @@ def validate_public_metadata(manifest: TimelineManifest) -> List[str]:
     if "[SLUG:" in manifest.description or "DEBUG:" in manifest.description:
         errors.append("DESCRIPTION_HAS_INTERNAL_DEBUG: Strip [SLUG:...] / debug strings from description.")
 
+    # CP9 (Code Sync v17.5): Hard-enforce mandatory #shorts and #FootballShorts in description
+    desc_l = manifest.description.lower()
+    if "#shorts" not in desc_l or "#footballshorts" not in desc_l:
+        errors.append(
+            "CP9_MISSING_SHORTS_HASHTAGS: Description MUST include both '#shorts' and '#FootballShorts'."
+        )
+
+    # CP3/CP8 (Code Sync v17.5): Hard-enforce at least one hero subject query/source before render
+    p = manifest.payload or {}
+    if manifest.format_id == "F5":
+        has_left = bool(p.get("wikimedia_left_query") or p.get("left_wikimedia_file") or p.get("left_queries"))
+        has_right = bool(p.get("wikimedia_right_query") or p.get("right_wikimedia_file") or p.get("right_queries"))
+        if not (has_left and has_right):
+            errors.append("CP3_MISSING_F5_SUBJECT_QUERIES: F5 requires both left and right player subject queries.")
+    else:
+        has_subj = bool(
+            p.get("subject_queries")
+            or p.get("hero_queries")
+            or p.get("wikimedia_subject_query")
+            or p.get("hero_player")
+            or p.get("subject_image_url")
+            or p.get("subject_wikimedia_file")
+        )
+        if not has_subj:
+            errors.append(
+                "CP3_MISSING_SUBJECT_QUERIES: Manifest must specify subject_queries/hero_queries/wikimedia_subject_query."
+            )
+
     # Zero/Null metric blocker on payload tiles/stats
     for tile in manifest.payload.get("dossier_tiles", []):
         metric = str(tile.get("metric", "")).strip()
