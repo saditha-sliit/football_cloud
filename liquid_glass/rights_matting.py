@@ -868,8 +868,12 @@ def fetch_wikimedia_file_by_title(file_title: str) -> Optional[EditorialPhotoMet
         dt_orig = _strip_html(ext.get("DateTimeOriginal", {}).get("value", ""))
         cats_val = _strip_html(ext.get("Categories", {}).get("value", ""))
         desc_val = _strip_html(ext.get("ImageDescription", {}).get("value", ""))
-        if any(bad in _norm_ascii(f"{cats_val} {desc_val}") for bad in ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america", "laureus", "red carpet", "tuxedo")):
-            print(f"[rights_matting] Skipping international/gala file via metadata: {page.get('title')}", flush=True)
+        _meta_all = _norm_ascii(f"{page.get('title', '')} {cats_val} {desc_val}")
+        if any(bad in _meta_all for bad in ("nations league", "national football team", "national team", "uefa euro", "euro 2024", "world cup", "copa america", "laureus", "red carpet", "tuxedo", "mannequin", "sculpture", "exhibition", "museum", "gallery", "costume", "anti-pipeline", "pedri-spade", "material kwe", "statue", "painting", "mural", "textile", "doll", "figurine")):
+            print(f"[rights_matting] Skipping international/gala/non-sport file via metadata: {page.get('title')}", flush=True)
+            continue
+        if not any(ok in _meta_all for ok in ("football", "soccer", "futbol", "fussball", "calcio", " fc", "fc ", " cf", "cf ", "club", "league", "liga", "premier", "champions", "uefa", "fifa", "match", "stadium", "stadion", "estadio", "barcelona", "madrid", "arsenal", "liverpool", "manchester", "dortmund", "bayern", "inter", "milan", "chelsea", "juventus", "psg", "tottenham", "player", "midfielder", "forward", "striker", "defender", "goalkeeper", "winger", "manager", "coach", "pitch", "jersey", "kit", "goal", "sport", "athlete")):
+            print(f"[rights_matting] Skipping non-football file via relevance gate: {page.get('title')}", flush=True)
             continue
         yr = _extract_year(dt_orig, str(page.get("title", "")), str(ii.get("timestamp", "")))
         return EditorialPhotoMeta(
