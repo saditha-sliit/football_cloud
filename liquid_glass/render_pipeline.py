@@ -676,7 +676,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     if not bg_abs.exists():
         if allow_network:
             raise RuntimeError(
-                "CP19_MISSING_STADIUM_BACKGROUND: Zero real stadium background photos fetched; "
+                "CP3_MISSING_BACKGROUND_MEDIA: Zero real background videos or fallback posters fetched; "
                 "blocking render so a blank solid-color video is never produced."
             )
         import numpy as np

@@ -218,7 +218,7 @@ def run_drive_live(
             except Exception as exc:
                 err_s = str(exc)
                 print(f"[drive_live_runner] ERROR rendering {slug} ({fname}): {err_s} — skipping to next manifest.")
-                if any(tok in err_s for tok in ("GEOMETRY_GATE_FAILED", "CP3_CP8_MISSING_HERO_CUTOUT", "CP19_MISSING_STADIUM_BACKGROUND")):
+                if any(tok in err_s for tok in ("GEOMETRY_GATE_FAILED", "CP3_CP8_MISSING_HERO_CUTOUT", "CP3_MISSING_BACKGROUND_MEDIA", "CP19_MISSING_STADIUM_BACKGROUND")):
                     print(f"[drive_live_runner] Anti-Loop Quarantine: moving deterministic failure {fname} -> V33_FAILED_MANIFESTS")
                     _archive_manifest(drive, fid, hub_id, failed_archive_id)
                 continue
