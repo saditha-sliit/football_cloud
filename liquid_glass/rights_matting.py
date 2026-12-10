@@ -227,29 +227,51 @@ _CLUB_SUFFIX_WORDS = (
     "psv eindhoven", "eindhoven", "psv", "atletico madrid", "atletico", "atleti",
     "bayern munich", "bayern munchen", "bayern", "inter milan", "internazionale",
     "ac milan", "milan", "liverpool", "arsenal", "chelsea", "tottenham", "spurs",
-    "aston villa", "newcastle united", "newcastle", "juventus", "napoli", "roma",
+    "aston villa", "newcastle united", "newcastle", "juventus", "ssc napoli", "napoli", "roma",
     "paris saint-germain", "psg", "rb leipzig", "leipzig", "leverkusen", "sporting cp",
-    "porto", "benfica", "ajax", "feyenoord", "como", "real betis", "betis",
+    "porto", "benfica", "ajax", "feyenoord", "como", "real betis", "betis", "vfl wolfsburg", "wolfsburg", "sunderland", "slavia prague", "slavia praha", "shakhtar donetsk", "shakhtar",
+)
+
+
+_KIT_AND_ROLE_STRIP_WORDS: Tuple[str, ...] = (
+    "new balance", "under armour", "home kit", "away kit", "third kit",
+    "goalkeeper kit", "football pitch", "touchline coat", "touchline jacket",
+    "adidas", "nike", "puma", "ea7", "castore", "macron", "kappa", "umbro", "hummel",
+    "goalkeeper", "midfielder", "striker", "defender", "winger", "forward", "manager", "coach",
+    "jersey", "shirt", "kit", "home", "away", "third",
+    "red", "blue", "white", "green", "black", "yellow", "sky", "claret", "crimson",
+    "navy", "gold", "orange", "purple", "stripes", "crest", "coat", "jacket", "touchline",
+    "ssc", "afc", "vfl", "vfb", "fc", "cf", "sc", "ac", "football", "soccer", "pitch", "stadium", "match", "action", "portrait", "celebration",
 )
 
 
 def _strip_club_and_year_suffix(query: str) -> Tuple[str, str]:
-    """Separate player name from trailing/embedded club name or year (e.g., 'Ricardo Pepi PSV Eindhoven' -> ('Ricardo Pepi', 'PSV Eindhoven'))."""
-    raw = re.sub(r"(202[0-9]|201[0-9])", " ", str(query or "")).strip()
+    """Separate player name from club, season/year, kit brand, color, or role descriptors.
+    E.g., 'Christian Eriksen VfL Wolfsburg 2026/27 Nike green home kit' -> ('Christian Eriksen', 'vfl wolfsburg').
+    """
+    raw = str(query or "").strip()
+    # Strip season tokens (2026/27, 2025-26) and standalone 4-digit years (2010..2029)
+    raw = re.sub(r"\b20[12][0-9](?:[/\-]20?[12][0-9]|[/\-][0-9]{2})?\b", " ", raw)
     raw = re.sub(r"\s+", " ", raw).strip()
     low = _norm_ascii(raw)
     extracted_club = ""
     for club in sorted(_CLUB_SUFFIX_WORDS, key=len, reverse=True):
         pattern = r"(?:^|\s)" + re.escape(club) + r"(?:\s|$)"
-        m = re.search(pattern, low)
-        if m:
-            extracted_club = club
-            # Remove the matched span from raw (case-insensitive)
+        if re.search(pattern, low):
+            if not extracted_club:
+                extracted_club = club
             raw = re.sub(r"(?i)(?:^|\s)" + re.escape(club) + r"(?=\s|$)", " ", raw).strip()
             raw = re.sub(r"\s+", " ", raw).strip()
             low = _norm_ascii(raw)
+    for kw in sorted(_KIT_AND_ROLE_STRIP_WORDS, key=len, reverse=True):
+        pattern = r"(?:^|\s)" + re.escape(kw) + r"(?:\s|$)"
+        if re.search(pattern, low):
+            raw = re.sub(r"(?i)(?:^|\s)" + re.escape(kw) + r"(?=\s|$)", " ", raw).strip()
+            raw = re.sub(r"\s+", " ", raw).strip()
+            low = _norm_ascii(raw)
+    raw = re.sub(r"[^\w\s\-'.]", " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
     return (raw or str(query or "").strip(), extracted_club)
-
 
 def _matches_subject_name(candidate_text: str, query: str) -> bool:
     """Strict accent-normalized subject lock: candidate filename/title MUST contain the player's

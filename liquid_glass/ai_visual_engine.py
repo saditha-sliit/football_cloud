@@ -558,13 +558,31 @@ def _search_youtube_bg_videos(query: str, max_results: int = 8) -> list[dict[str
     return out
 
 
+def _resolve_yt_cookies_file() -> Optional[str]:
+    """Decode YT_COOKIES_B64 env var once to /tmp/v33_yt_cookies.txt if available."""
+    b64 = os.environ.get("YT_COOKIES_B64", "").strip()
+    if not b64:
+        return None
+    cookie_path = Path("/tmp/v33_yt_cookies.txt")
+    try:
+        if not cookie_path.exists() or cookie_path.stat().st_size < 50:
+            cookie_path.write_bytes(base64.b64decode(b64))
+        return str(cookie_path)
+    except Exception:
+        return None
+
+
 def _download_youtube_video_clip(url: str, raw_out: Path) -> bool:
-    """Download a short low-bandwidth MP4 segment using yt-dlp with safe client fallback."""
+    """Download a short low-bandwidth MP4 segment using yt-dlp with cookies + client fallback."""
+    cookies_file = _resolve_yt_cookies_file()
     client_profiles = [
         "youtube:player_client=android,web",
+        "youtube:player_client=tv_embedded,web",
         "youtube:player_client=ios,web",
+        "youtube:player_client=mweb,web",
         "youtube:player_client=web",
     ]
+    last_err = ""
     for profile in client_profiles:
         raw_out.unlink(missing_ok=True)
         cmd = [
@@ -575,23 +593,66 @@ def _download_youtube_video_clip(url: str, raw_out: Path) -> bool:
             "--no-warnings",
             "--extractor-args",
             profile,
+        ]
+        if cookies_file:
+            cmd.extend(["--cookies", cookies_file])
+        cmd.extend([
             "-f",
             "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
             "--download-sections",
             "*00:00:03-00:00:22",
-            "--force-keyframes-at-cuts",
             "-o",
             str(raw_out),
             url,
-        ]
+        ])
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             if proc.returncode == 0 and raw_out.exists() and raw_out.stat().st_size > 50_000:
                 return True
-        except Exception:
+            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+            last_err = lines[-1][:160] if lines else ""
+        except Exception as exc:
+            last_err = str(exc)[:160]
             continue
+    if last_err:
+        print(f"[ai_visual_engine] yt-dlp clip download failed for {url}: {last_err}", flush=True)
     return False
 
+
+def _fetch_pixabay_bg_videos(query: str, out_dir: Path, need: int) -> list[Path]:
+    """Tier-3 fallback HD football stadium/match video fetcher via Pixabay Videos API."""
+    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    if not api_key or need <= 0:
+        return []
+    params = urllib.parse.urlencode({"key": api_key, "q": query, "per_page": max(5, need * 2)})
+    req = urllib.request.Request(
+        f"https://pixabay.com/api/videos/?{params}",
+        headers={"User-Agent": "LotusXI-V33/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    saved: list[Path] = []
+    for idx, hit in enumerate(data.get("hits") or []):
+        if len(saved) >= need:
+            break
+        vids = hit.get("videos") or {}
+        chosen = vids.get("large") or vids.get("medium") or vids.get("small") or {}
+        vurl = str(chosen.get("url") or "").strip()
+        if not vurl:
+            continue
+        raw_p = out_dir / f"_pixabay_raw_{idx}.mp4"
+        try:
+            vreq = urllib.request.Request(vurl, headers={"User-Agent": "LotusXI-V33/1.0"})
+            with urllib.request.urlopen(vreq, timeout=30) as vresp:
+                raw_p.write_bytes(vresp.read())
+            if raw_p.exists() and raw_p.stat().st_size > 50_000:
+                saved.append(raw_p)
+        except Exception:
+            raw_p.unlink(missing_ok=True)
+    return saved
 
 def _fetch_pexels_bg_videos(query: str, out_dir: Path, need: int) -> list[Path]:
     """Fallback HD football stadium/match video fetcher via Pexels Videos API."""
@@ -715,6 +776,24 @@ def fetch_match_background_videos(
                 if _normalize_video_to_9x16(raw_p, out_mp4, out_jpg, start_sec=1.0, clip_sec=clip_sec):
                     ready.append((out_mp4, out_jpg))
                     print(f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from Pexels", flush=True)
+                raw_p.unlink(missing_ok=True)
+
+    # Tier 3: Pixabay HD football stadium/match video fallback
+    if len(ready) < num_clips:
+        need = num_clips - len(ready)
+        for pq in ("football stadium night", "soccer match crowd", "football pitch"):
+            if len(ready) >= num_clips:
+                break
+            raw_files = _fetch_pixabay_bg_videos(pq, tmp_dir, need=need)
+            for raw_p in raw_files:
+                if len(ready) >= num_clips:
+                    break
+                slot_idx = len(ready) + 1
+                out_mp4 = assets_dir / f"bg_vid_{slot_idx}.mp4"
+                out_jpg = assets_dir / f"bg_{slot_idx}.jpg"
+                if _normalize_video_to_9x16(raw_p, out_mp4, out_jpg, start_sec=1.0, clip_sec=clip_sec):
+                    ready.append((out_mp4, out_jpg))
+                    print(f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from Pixabay", flush=True)
                 raw_p.unlink(missing_ok=True)
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
