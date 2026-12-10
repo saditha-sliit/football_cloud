@@ -1,0 +1,170 @@
+"""Live Production Drive Manifest Runner for Lotus XI V33 Liquid Glass Shorts.
+
+Scans VIRAL_HUB_FOLDER_ID (V8_FOOTBALL_VIRAL_HUB) for pending `*_V33_*.json`
+manifests staged by Account A or Account B, renders each via `render_pipeline.py`,
+uploads/publishes via `publish_queue.py` (with full V10.2.9 legacy parity:
+freeze QA gate, 3-point anti-dup, notify cap, spacing, seed/pinned comment,
+playlist routing, Viewer Reply & Nested Reply Engine, cleanup queue), and
+archives completed manifests to DAILY_VIDEOS_FOLDER_ID so they never re-run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+from typing import Any, Dict, List
+
+from .drive_queue import (
+    download_drive_file,
+    get_drive_service,
+)
+from .publish_queue import run_publish_queue
+from .render_pipeline import run_pipeline
+
+
+def _list_pending_v33_manifests(drive, hub_folder_id: str) -> List[Dict[str, Any]]:
+    q = (
+        f"'{hub_folder_id}' in parents "
+        "and name contains '_V33_' "
+        "and name contains '.json' "
+        "and trashed = false"
+    )
+    res = (
+        drive.files()
+        .list(
+            q=q,
+            orderBy="createdTime asc",
+            pageSize=20,
+            fields="files(id, name, createdTime, modifiedTime)",
+        )
+        .execute()
+    )
+    files = res.get("files") or []
+    # Skip queue/state files if any ever land in hub root
+    return [
+        f for f in files
+        if not str(f["name"]).startswith(("V33_PUBLISH_QUEUE", "YOUTUBE_CLEANUP_QUEUE", "LOTUS_XI_"))
+    ]
+
+
+def _archive_manifest(drive, file_id: str, old_parent_id: str, archive_folder_id: str) -> None:
+    if not archive_folder_id:
+        return
+    try:
+        drive.files().update(
+            fileId=file_id,
+            addParents=archive_folder_id,
+            removeParents=old_parent_id,
+            fields="id, parents",
+        ).execute()
+        print(f"[drive_live_runner] Archived manifest {file_id} -> {archive_folder_id}")
+    except Exception as exc:
+        print(f"[drive_live_runner] Archive warning ({file_id}): {exc}")
+
+
+def run_drive_live(
+    preview_only: bool = False,
+    private_only: bool = False,
+    max_items: int = 4,
+) -> Dict[str, Any]:
+    hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
+    archive_id = os.environ.get("DAILY_VIDEOS_FOLDER_ID", "").strip()
+    if not hub_id:
+        raise RuntimeError("VIRAL_HUB_FOLDER_ID is required for DRIVE_LIVE mode.")
+
+    drive = get_drive_service()
+    pending = _list_pending_v33_manifests(drive, hub_id)
+    if not pending:
+        print("[drive_live_runner] No pending *_V33_*.json manifests found in V8_FOOTBALL_VIRAL_HUB.")
+        # Still run reply engine + cleanup queue sweep
+        pub_rep = run_publish_queue(approve_slugs="", dry_run=preview_only, run_replies=True, run_cleanup=True)
+        return {"rendered": [], "published": pub_rep.get("published", []), "replies": pub_rep.get("replies", {})}
+
+    print(f"[drive_live_runner] Found {len(pending)} pending V33 manifest(s) in Drive.")
+    rendered_slugs: List[str] = []
+    repo_root = Path(".").resolve()
+
+    with tempfile.TemporaryDirectory(prefix="v33_live_") as tmpdir:
+        tmp = Path(tmpdir)
+        for mf in pending[:max_items]:
+            fid = str(mf["id"])
+            fname = str(mf["name"])
+            local_mf = tmp / fname
+            print(f"[drive_live_runner] Downloading {fname} ({fid})...")
+            download_drive_file(drive, fid, local_mf)
+
+            # Read metadata for queue enrichment
+            raw_mf = json.loads(local_mf.read_text(encoding="utf-8"))
+            slug = str(raw_mf.get("slug") or local_mf.stem)
+
+            # Stage 1: Render MP4 + Liquid Glass cover + upload to V33_REVIEW_QUEUE
+            print(f"[drive_live_runner] Rendering V33 Short: {slug} ...")
+            run_pipeline(
+                manifest_path=local_mf,
+                repo_root=repo_root,
+                dry_run_compile_only=False,
+                private_only=private_only,
+                preview_only=True,  # Always stage to Drive queue first so Stage 2 applies full QA + engagement
+            )
+            rendered_slugs.append(slug)
+
+            # Enrich queued entry with manifest's pinned_comment, publish_at, notify_subscribers, playlist_id
+            from .drive_queue import REVIEW_FOLDER_NAME, ensure_review_folder, load_publish_queue, save_publish_queue
+            rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
+            q_items, q_fid, _ = load_publish_queue(drive, rev_id)
+            payload = raw_mf.get("payload") or {}
+            for it in q_items:
+                if it.get("slug") == slug:
+                    it["publish_at"] = str(raw_mf.get("publish_at") or payload.get("publish_at") or "")
+                    it["privacy_status"] = "private" if private_only else str(raw_mf.get("privacy_status") or "public")
+                    it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
+                    it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
+                    it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
+                    if not preview_only:
+                        it["status"] = "approved"
+            save_publish_queue(drive, rev_id, q_items, existing_file_id=q_fid)
+
+            # Archive processed manifest out of hub root so it won't re-render on next run
+            if not preview_only:
+                _archive_manifest(drive, fid, hub_id, archive_id)
+
+    # Stage 2: Publish approved items to YouTube (with freeze QA, anti-dup, seed comment, reply engine, cleanup)
+    pub_report: Dict[str, Any] = {}
+    if not preview_only and rendered_slugs:
+        pub_report = run_publish_queue(
+            approve_slugs=",".join(rendered_slugs),
+            privacy_override="private" if private_only else "keep_queue",
+            dry_run=False,
+            run_replies=True,
+            run_cleanup=True,
+        )
+    else:
+        print(f"[drive_live_runner] preview_only=True -> {len(rendered_slugs)} video(s) staged in V33_REVIEW_QUEUE.")
+
+    return {
+        "rendered_slugs": rendered_slugs,
+        "preview_only": preview_only,
+        "publish_report": pub_report,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Drive Manifest Runner")
+    parser.add_argument("--preview-only", action="store_true", help="Render to Drive V33_REVIEW_QUEUE only (no YT upload)")
+    parser.add_argument("--private-only", action="store_true", help="Force private visibility on YouTube")
+    parser.add_argument("--max-items", type=int, default=4, help="Max pending manifests to process per run")
+    args = parser.parse_args()
+
+    res = run_drive_live(
+        preview_only=args.preview_only,
+        private_only=args.private_only,
+        max_items=args.max_items,
+    )
+    print(json.dumps(res, indent=2))
+
+
+if __name__ == "__main__":
+    main()

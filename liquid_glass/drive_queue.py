@@ -198,6 +198,10 @@ def upload_preview_and_queue(
     description: str,
     default_privacy: str = "private",
     tags: Optional[List[str]] = None,
+    pinned_comment: str = "",
+    notify_subscribers: bool = False,
+    playlist_id: str = "",
+    chapters: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Stage 1: Upload MP4 + cover to V33_REVIEW_QUEUE and upsert review entry in V33_PUBLISH_QUEUE.json."""
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
@@ -224,6 +228,10 @@ def upload_preview_and_queue(
         "title": title,
         "description": description,
         "tags": tags or ["football", "shorts", "lotusxi"],
+        "pinned_comment": pinned_comment,
+        "notify_subscribers": bool(notify_subscribers),
+        "playlist_id": playlist_id,
+        "chapters": chapters or [],
         "drive_video_id": mp4_info["id"],
         "drive_video_url": mp4_info["webViewLink"],
         "drive_cover_id": cover_info["id"],

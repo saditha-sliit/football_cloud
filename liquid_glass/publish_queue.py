@@ -1,12 +1,15 @@
-"""Stage 2 Fast Publisher: Publish Approved V33 Shorts from Google Drive Array (publish_queue.py).
+"""Stage 2 Fast Publisher: Publish Approved V33 Shorts & V34 Long-Form from Google Drive Array.
 
-Reads V33_PUBLISH_QUEUE.json from Drive (V33_REVIEW_QUEUE inside VIRAL_HUB_FOLDER_ID),
-downloads already-rendered MP4 + JPG cover for every item with status in
-('approved', 'pending') (or matched by --approve-slugs), uploads to YouTube via
-Data API v3, polls processingStatus == 'succeeded', calls thumbnails.set, and
-marks each published item status='published' back in Drive.
-
-Typical runtime: ~20-45 seconds (zero Chromium, zero BiRefNet, zero FFmpeg).
+Full Legacy Engine V10.2.9 Parity:
+  - Single-Static-Image / Freeze QA Blocker before upload
+  - notifySubscribers 3-per-24h Cap enforcement
+  - Publish Spacing Enforcer (>=60m Shorts, >=180m Long-Form)
+  - 3-Point Anti-Duplication Gate
+  - Deduplicated YouTube Chapters (Long-Form)
+  - Auto Seed / Pinned Engagement Comment (commentThreads.insert)
+  - Playlist Auto-Routing (playlistItems.insert)
+  - Viewer Reply & Nested Reply Engine (commentThreads.list + comments.list + comments.insert)
+  - Automated YOUTUBE_CLEANUP_QUEUE_*.json processor
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .drive_queue import (
     REVIEW_FOLDER_NAME,
@@ -28,6 +31,21 @@ from .drive_queue import (
     load_publish_queue,
     save_publish_queue,
 )
+from .engagement_engine import (
+    add_to_playlist,
+    build_deduplicated_chapters,
+    post_seed_comment,
+    process_cleanup_queue,
+    run_viewer_reply_engine,
+)
+from .qa_guards import (
+    check_single_static_image_freeze,
+    check_three_point_antidup,
+    enforce_notify_subscribers_cap,
+    enforce_publish_spacing,
+)
+
+DEFAULT_CHANNEL_ID = os.environ.get("YT_CHANNEL_ID", "UCgy83cmHxrm26zQDWK00P0w")
 
 
 def _get_youtube_service():
@@ -50,6 +68,20 @@ def _get_youtube_service():
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
+def _fetch_recent_yt_titles(youtube, channel_id: str) -> List[str]:
+    try:
+        resp = youtube.search().list(
+            part="snippet",
+            channelId=channel_id,
+            order="date",
+            type="video",
+            maxResults=15,
+        ).execute()
+        return [str(it["snippet"]["title"]) for it in (resp.get("items") or []) if it.get("snippet", {}).get("title")]
+    except Exception:
+        return []
+
+
 def _upload_and_set_thumb(
     youtube,
     mp4_path: Path,
@@ -59,6 +91,7 @@ def _upload_and_set_thumb(
     tags: List[str],
     privacy_status: str,
     publish_at: str = "",
+    notify_subscribers: bool = False,
 ) -> str:
     from googleapiclient.http import MediaFileUpload
 
@@ -67,7 +100,6 @@ def _upload_and_set_thumb(
         "selfDeclaredMadeForKids": False,
     }
     if publish_at.strip():
-        # YouTube Data API requires privacyStatus='private' when publishAt is set
         status_block["privacyStatus"] = "private"
         status_block["publishAt"] = publish_at.strip()
 
@@ -82,9 +114,14 @@ def _upload_and_set_thumb(
     }
 
     media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True)
-    resp = youtube.videos().insert(part="snippet,status", body=body, media_body=media).execute()
+    resp = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        media_body=media,
+        notifySubscribers=notify_subscribers,
+    ).execute()
     vid_id = str(resp["id"])
-    print(f"[publish_queue] Uploaded ({status_block['privacyStatus']}): https://youtu.be/{vid_id}")
+    print(f"[publish_queue] Uploaded ({status_block['privacyStatus']}, notify={notify_subscribers}): https://youtu.be/{vid_id}")
 
     if cover_path.exists():
         processed = False
@@ -114,6 +151,8 @@ def run_publish_queue(
     approve_slugs: str = "",
     privacy_override: str = "keep_queue",
     dry_run: bool = False,
+    run_replies: bool = True,
+    run_cleanup: bool = True,
 ) -> Dict[str, Any]:
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
     if not hub_id:
@@ -123,9 +162,21 @@ def run_publish_queue(
     review_folder_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
     items, queue_fid, queue_link = load_publish_queue(drive, review_folder_id)
 
+    youtube = None if dry_run else _get_youtube_service()
+
+    # 0. Process any YOUTUBE_CLEANUP_QUEUE_*.json defective deletions first
+    cleanup_report = {}
+    if run_cleanup:
+        cleanup_report = process_cleanup_queue(youtube, drive, hub_id, dry_run=dry_run)
+
     if not items:
         print("[publish_queue] V33_PUBLISH_QUEUE.json is empty or not found. Nothing to publish.")
-        return {"published": [], "skipped": 0, "queue_url": queue_link}
+        reply_report = (
+            run_viewer_reply_engine(youtube, DEFAULT_CHANNEL_ID, drive=drive, state_folder_id=review_folder_id, dry_run=dry_run)
+            if run_replies
+            else {}
+        )
+        return {"published": [], "skipped": 0, "queue_url": queue_link, "cleanup": cleanup_report, "replies": reply_report}
 
     slug_tokens = {s.strip() for s in approve_slugs.split(",") if s.strip()}
     approve_all_review = "ALL_REVIEW" in slug_tokens
@@ -142,27 +193,49 @@ def run_publish_queue(
             item["status"] = "approved"
             targets.append(item)
 
-    if not targets:
-        print("[publish_queue] No approved/pending items found in V33_PUBLISH_QUEUE.json.")
-        return {"published": [], "skipped": len(items), "queue_url": queue_link}
-
-    youtube = None if dry_run else _get_youtube_service()
+    recent_yt_titles = [] if (dry_run or youtube is None) else _fetch_recent_yt_titles(youtube, DEFAULT_CHANNEL_ID)
     published_results: List[Dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="v33_pub_") as tmpdir:
         tmp = Path(tmpdir)
         for item in targets:
             slug = str(item["slug"])
+            title = str(item["title"])
+            is_long = str(item.get("video_type", "")).lower() == "long" or str(item.get("format_id", "")).startswith("V34")
+
+            # 1. 3-Point Anti-Duplication Gate
+            ok_dup, dup_reason = check_three_point_antidup(slug, title, items, recent_yt_titles=recent_yt_titles)
+            if not ok_dup:
+                print(f"[publish_queue] BLOCKED duplicate {slug}: {dup_reason}")
+                item["status"] = "blocked_duplicate"
+                item["qa_note"] = dup_reason
+                continue
+
             privacy = (
                 privacy_override
                 if privacy_override in ("private", "unlisted", "public")
                 else str(item.get("privacy_status") or "private")
             )
-            publish_at = str(item.get("publish_at") or "").strip()
+            min_gap = 180 if is_long else 60
+            publish_at = enforce_publish_spacing(items, str(item.get("publish_at") or "").strip(), min_gap_minutes=min_gap)
+            notify_flag = enforce_notify_subscribers_cap(items, requested_notify=bool(item.get("notify_subscribers", False)))
+
+            # Build description + deduplicated Long-Form chapters if present
+            desc = str(item.get("description") or "")
+            chapters_block = build_deduplicated_chapters(list(item.get("chapters") or []))
+            if chapters_block and chapters_block not in desc:
+                desc = f"{desc.rstrip()}\n\nChapters:\n{chapters_block}".strip()
+
+            seed_comment = str(
+                item.get("pinned_comment")
+                or item.get("seed_comment")
+                or f"Drop your take below — do you agree with this call on {title.replace('#shorts', '').strip()}?"
+            ).strip()
+            playlist_id = str(item.get("playlist_id") or os.environ.get("YT_SHORTS_PLAYLIST_ID", "")).strip()
 
             if dry_run:
-                print(f"[publish_queue][DRY-RUN] Would publish {slug} ({privacy}, publish_at={publish_at or 'now'})")
-                published_results.append({"slug": slug, "privacy": privacy, "dry_run": True})
+                print(f"[publish_queue][DRY-RUN] Would publish {slug} ({privacy}, notify={notify_flag}, publish_at={publish_at or 'now'})")
+                published_results.append({"slug": slug, "privacy": privacy, "notify": notify_flag, "dry_run": True})
                 continue
 
             mp4_local = tmp / f"{slug}.mp4"
@@ -172,25 +245,43 @@ def run_publish_queue(
             if item.get("drive_cover_id"):
                 download_drive_file(drive, str(item["drive_cover_id"]), cover_local)
 
+            # 2. Single-Static-Image / Freeze QA Gate before upload
+            freeze_ok, freeze_rep = check_single_static_image_freeze(mp4_local)
+            if not freeze_ok:
+                print(f"[publish_queue] BLOCKED {slug}: {freeze_rep}")
+                item["status"] = "blocked_qa_freeze"
+                item["qa_note"] = str(freeze_rep)
+                continue
+
+            # 3. Upload Video + Thumbnail
             vid_id = _upload_and_set_thumb(
                 youtube=youtube,
                 mp4_path=mp4_local,
                 cover_path=cover_local,
-                title=str(item["title"]),
-                description=str(item.get("description") or ""),
+                title=title,
+                description=desc,
                 tags=list(item.get("tags") or ["football", "shorts", "lotusxi"]),
                 privacy_status=privacy,
                 publish_at=publish_at,
+                notify_subscribers=notify_flag,
             )
+
+            # 4. Seed / Pinned Engagement Comment & Playlist Routing
+            seed_cid = post_seed_comment(youtube, vid_id, seed_comment, dry_run=dry_run)
+            playlist_ok = add_to_playlist(youtube, vid_id, playlist_id, dry_run=dry_run) if playlist_id else False
 
             now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             item["status"] = "published"
             item["privacy_status"] = privacy
+            item["publish_at"] = publish_at
+            item["notify_subscribers_used"] = notify_flag
+            item["freeze_qa_passed"] = True
+            item["seed_comment_id"] = seed_cid or ""
+            item["playlist_routed"] = playlist_ok
             item["youtube_video_id"] = vid_id
             item["youtube_url"] = f"https://youtu.be/{vid_id}"
             item["published_at"] = now_iso
 
-            # Persist immediately after each upload so partial failures never double-publish
             saved = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
             queue_fid = saved["id"]
             queue_link = saved["webViewLink"]
@@ -201,25 +292,46 @@ def run_publish_queue(
                     "youtube_video_id": vid_id,
                     "youtube_url": item["youtube_url"],
                     "privacy": privacy,
+                    "notify": notify_flag,
+                    "seed_comment_id": seed_cid or "",
+                    "playlist_routed": playlist_ok,
                 }
             )
+
+    # 5. Viewer Reply & Nested Reply Engine pass
+    reply_report = {}
+    if run_replies:
+        reply_report = run_viewer_reply_engine(
+            youtube=youtube,
+            channel_id=DEFAULT_CHANNEL_ID,
+            drive=drive,
+            state_folder_id=review_folder_id,
+            dry_run=dry_run,
+        )
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if summary_path and published_results:
         with open(summary_path, "a", encoding="utf-8") as sf:
             sf.write("\n### Lotus XI V33 Fast Publisher Results\n")
-            sf.write("| Slug | Privacy | YouTube Link |\n|---|---|---|\n")
+            sf.write("| Slug | Privacy | Notify | Seed Comment | YouTube Link |\n|---|---|---|---|---|\n")
             for row in published_results:
                 url = row.get("youtube_url", "DRY-RUN")
-                sf.write(f"| `{row['slug']}` | `{row['privacy']}` | {url} |\n")
+                sf.write(f"| `{row['slug']}` | `{row['privacy']}` | `{row.get('notify', False)}` | `{row.get('seed_comment_id', '')}` | {url} |\n")
+            if reply_report:
+                sf.write(f"\nReply Engine: top={reply_report.get('replied_top', 0)}, nested={reply_report.get('replied_nested', 0)}\n")
             if queue_link:
                 sf.write(f"\nUpdated queue: [V33_PUBLISH_QUEUE.json]({queue_link})\n")
 
-    return {"published": published_results, "queue_url": queue_link}
+    return {
+        "published": published_results,
+        "queue_url": queue_link,
+        "cleanup": cleanup_report,
+        "replies": reply_report,
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lotus XI V33 Stage-2 Fast Publisher from Drive Array")
+    parser = argparse.ArgumentParser(description="Lotus XI Stage-2 Fast Publisher & Engagement Engine")
     parser.add_argument("--approve-slugs", default="", help="Comma-separated slugs to approve, or ALL_REVIEW")
     parser.add_argument(
         "--privacy-override",
@@ -228,12 +340,16 @@ def main() -> None:
         help="Optional privacyStatus override",
     )
     parser.add_argument("--dry-run", action="store_true", help="List items without uploading to YouTube")
+    parser.add_argument("--skip-replies", action="store_true", help="Skip Viewer Reply & Nested Reply Engine pass")
+    parser.add_argument("--skip-cleanup", action="store_true", help="Skip YOUTUBE_CLEANUP_QUEUE_*.json pass")
     args = parser.parse_args()
 
     res = run_publish_queue(
         approve_slugs=args.approve_slugs,
         privacy_override=args.privacy_override,
         dry_run=args.dry_run,
+        run_replies=(not args.skip_replies),
+        run_cleanup=(not args.skip_cleanup),
     )
     print(json.dumps(res, indent=2))
 

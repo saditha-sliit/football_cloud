@@ -1,0 +1,182 @@
+"""Shared Pre-Upload QA Guards & Anti-Duplication Gates (Engine V10.2.9 Parity).
+
+Enforces:
+  1. Single-Static-Image / Freeze Upload Blocker (caption-free center-crop similarity < 75%)
+  2. notifySubscribers 3-per-24h Cap
+  3. Publish Spacing Enforcer (>=60m Shorts, >=180m Long-Form)
+  4. 3-Point Anti-Duplication Check (Queue + Ledger + Last-24h YouTube titles)
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+
+def check_single_static_image_freeze(
+    mp4_path: Path,
+    sample_count: int = 8,
+    similarity_threshold: float = 0.992,
+    max_identical_ratio: float = 0.75,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Sample caption-free center crops across an MP4 and block frozen/single-image renders.
+
+    Returns (passed, report_dict).
+    """
+    if not mp4_path.exists():
+        return False, {"error": "MP4_NOT_FOUND"}
+
+    try:
+        import cv2
+    except ImportError:
+        return True, {"skipped": True, "reason": "cv2 not installed"}
+
+    cap = cv2.VideoCapture(str(mp4_path))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    if total_frames < sample_count:
+        cap.release()
+        return True, {"skipped": True, "total_frames": total_frames}
+
+    # Sample evenly from 10% to 90% of video duration
+    indices = [int(total_frames * (0.10 + 0.80 * i / max(1, sample_count - 1))) for i in range(sample_count)]
+    crops: List[np.ndarray] = []
+    for idx in indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+        h, w = frame.shape[:2]
+        # Center crop excluding bottom caption zone and top HUD pill
+        y0, y1 = int(h * 0.20), int(h * 0.65)
+        x0, x1 = int(w * 0.15), int(w * 0.85)
+        crop = cv2.resize(frame[y0:y1, x0:x1], (64, 64), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        crops.append(gray)
+    cap.release()
+
+    if len(crops) < 3:
+        return True, {"skipped": True, "samples": len(crops)}
+
+    identical_pairs = 0
+    total_pairs = len(crops) - 1
+    sims: List[float] = []
+    for i in range(total_pairs):
+        a = crops[i].ravel()
+        b = crops[i + 1].ravel()
+        denom = float(np.linalg.norm(a) * np.linalg.norm(b)) + 1e-8
+        cos_sim = float(np.dot(a, b) / denom)
+        mad = float(np.mean(np.abs(a - b)))
+        sims.append(round(cos_sim, 4))
+        if cos_sim >= similarity_threshold and mad < 0.015:
+            identical_pairs += 1
+
+    ratio = identical_pairs / float(total_pairs)
+    passed = ratio < max_identical_ratio
+    return passed, {
+        "passed": passed,
+        "identical_pair_ratio": round(ratio, 3),
+        "samples": len(crops),
+        "code": "OK" if passed else "SINGLE_STATIC_IMAGE_WHOLE_VIDEO_DETECTED",
+    }
+
+
+def _parse_iso(ts: str) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def enforce_notify_subscribers_cap(
+    queue_items: List[Dict[str, Any]],
+    requested_notify: bool = False,
+    max_per_24h: int = 3,
+    now_utc: Optional[datetime] = None,
+) -> bool:
+    """Return True only if requested AND fewer than `max_per_24h` notified uploads occurred in last 24h."""
+    if not requested_notify:
+        return False
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=24)
+    recent_notified = 0
+    for it in queue_items:
+        if not it.get("notify_subscribers_used"):
+            continue
+        dt = _parse_iso(str(it.get("published_at") or it.get("publish_at") or ""))
+        if dt and dt >= cutoff:
+            recent_notified += 1
+    return recent_notified < max_per_24h
+
+
+def enforce_publish_spacing(
+    queue_items: List[Dict[str, Any]],
+    candidate_publish_at: str,
+    min_gap_minutes: int = 60,
+) -> str:
+    """Shift `candidate_publish_at` forward in `min_gap_minutes` increments if it collides with existing slots."""
+    cand_dt = _parse_iso(candidate_publish_at)
+    if not cand_dt:
+        return candidate_publish_at
+
+    booked: List[datetime] = []
+    for it in queue_items:
+        dt = _parse_iso(str(it.get("publish_at") or it.get("published_at") or ""))
+        if dt:
+            booked.append(dt)
+
+    min_gap = timedelta(minutes=min_gap_minutes)
+    while any(abs(cand_dt - b) < min_gap for b in booked):
+        cand_dt += min_gap
+
+    return cand_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _title_tokens(title: str) -> set[str]:
+    stop = {"the", "a", "an", "in", "on", "to", "for", "of", "and", "or", "is", "are", "shorts", "vs", "fc"}
+    toks = set(re.findall(r"[a-z0-9]+", (title or "").lower()))
+    return toks - stop
+
+
+def check_three_point_antidup(
+    slug: str,
+    title: str,
+    queue_items: List[Dict[str, Any]],
+    recent_yt_titles: Optional[List[str]] = None,
+    ledger_titles: Optional[List[str]] = None,
+    jaccard_limit: float = 0.72,
+) -> Tuple[bool, Optional[str]]:
+    """Verify topic/title is not duplicated across (1) Queue, (2) YouTube 24h, or (3) Publish Ledger."""
+    cand_toks = _title_tokens(title)
+    if not cand_toks:
+        return True, None
+
+    def _is_dup(other_title: str) -> bool:
+        ot = _title_tokens(other_title)
+        if not ot:
+            return False
+        inter = len(cand_toks & ot)
+        union = len(cand_toks | ot)
+        return (inter / float(union)) >= jaccard_limit
+
+    for it in queue_items:
+        if it.get("slug") == slug:
+            continue
+        if str(it.get("status", "")).lower() in ("published", "approved", "pending"):
+            if _is_dup(str(it.get("title") or "")):
+                return False, f"Queue duplicate: {it.get('title')}"
+
+    for yt_t in (recent_yt_titles or []):
+        if _is_dup(yt_t):
+            return False, f"YouTube 24h duplicate: {yt_t}"
+
+    for led_t in (ledger_titles or []):
+        if _is_dup(led_t):
+            return False, f"Ledger duplicate: {led_t}"
+
+    return True, None

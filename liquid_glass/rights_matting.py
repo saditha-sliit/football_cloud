@@ -784,16 +784,24 @@ def _rank_wikimedia_pages(
         return []
 
     intl_tokens = (
-        "spain", "espana", "seleccion", "roja",
+        "spain", "espana", "seleccion", "roja", "rfef",
         "brazil", "brasil", "selecao", "cbf",
-        "euro 2024", "euro_2024", "uefa euro", "world cup", "world_cup",
+        "norway", "norge", "england", "france", "fff", "les bleus",
+        "germany", "deutschland", "dfb", "argentina", "portugal", "egypt",
+        "netherlands", "holland", "belgium", "italy", "italia", "uruguay",
+        "colombia", "croatia", "poland", "morocco", "switzerland", "denmark",
+        "euro 2024", "euro_2024", "uefa euro", "world cup", "world_cup", "fifa",
         "copa america", "copa_america", "nations league", "national team", "olympic",
-        "england", "france", "germany", "argentina", "portugal", "egypt",
+        "france v spain", "spain v ", " v spain", " v france", " v brazil", " v norway",
     )
     club_tokens = (
-        "fc barcelona", "barcelona", "barca", "real madrid", "madrid",
-        "bayern", "liverpool", "arsenal", "inter", "city", "chelsea", "psg",
-        "la liga", "laliga", "champions league", "ucl", "camp nou", "montjuic",
+        "fc barcelona", "barcelona", "barca", "real madrid", "madrid", "rmcf",
+        "manchester city", "man city", "mcfc", "bayern", "bayern munich",
+        "liverpool", "arsenal", "inter", "ac milan", "juventus", "chelsea",
+        "manchester united", "tottenham", "psg", "paris saint-germain",
+        "dortmund", "bvb", "atletico", "leverkusen", "atalanta",
+        "la liga", "laliga", "premier league", "bundesliga", "serie a",
+        "champions league", "ucl", "camp nou", "montjuic", "etihad",
         "bernabeu", "anfield", "allianz", "club", "fc ",
     )
     face_portrait_tokens = ("cropped", "portrait", "closeup", "close-up", "face", "headshot")
@@ -815,17 +823,17 @@ def _rank_wikimedia_pages(
         if m.title in pref_set:
             score += 4.0
 
-        # Strong EXIF recency scoring — newest 2025/2026 photos win among verified matches
+        # Dominant EXIF recency scoring — 2026/2025/2024 photos strictly beat older portraits
         if m.photo_year >= 2026:
-            score += 26.0
+            score += 55.0
         elif m.photo_year == 2025:
-            score += 22.0
+            score += 48.0
         elif m.photo_year == 2024:
-            score += 14.0
+            score += 32.0
         elif m.photo_year == 2023:
-            score += 6.0
-        elif 0 < m.photo_year <= 2020:
-            score -= 22.0
+            score -= 6.0
+        elif 0 < m.photo_year <= 2022:
+            score -= 38.0
 
         aspect = m.width / max(1.0, float(m.height))
         if prefer_portrait:
@@ -843,9 +851,9 @@ def _rank_wikimedia_pages(
 
         if kit_context == "club":
             if any(tok in title_l for tok in club_tokens):
-                score += 16.0
+                score += 34.0
             if any(tok in title_l for tok in intl_tokens):
-                score -= 22.0
+                score -= 48.0
         elif kit_context == "international":
             if any(tok in title_l for tok in intl_tokens):
                 score += 16.0
@@ -1005,6 +1013,29 @@ def search_recent_character_candidates(
     flickr_q = f"{query} {club_hint}".strip() if (kit_context == "club" and club_hint) else query
     _add(search_flickr_cc_photos(flickr_q, subject_lock_query=query, min_year=2024, count=4, exclude_titles=excluded))
 
+    # 3b. Year-anchored Wikimedia search (2026 -> 2025 -> 2024) when fewer than 3 recent shots found
+    recent_count = sum(1 for m in combined if m.photo_year >= 2024)
+    if recent_count < 3:
+        for yr_tok in ("2026", "2025", "2024"):
+            if sum(1 for m in combined if m.photo_year >= 2024) >= 4:
+                break
+            try:
+                yr_hits = search_wikimedia_editorial_candidates(
+                    query=f"{query} {yr_tok}",
+                    min_width=520,
+                    min_height=520,
+                    prefer_portrait=True,
+                    boost_keywords=(boost_keywords or []) + ([club_hint] if club_hint else []) + [yr_tok],
+                    kit_context=kit_context,
+                    photo_style=photo_style,
+                    exclude_titles=excluded,
+                    require_subject_match=True,
+                    is_background=False,
+                )
+                _add(yr_hits[:4])
+            except Exception:
+                pass
+
     # 4. Relevance-sorted Wikimedia quoted search fallback (strict surname lock)
     if len(combined) < 5:
         try:
@@ -1024,6 +1055,55 @@ def search_recent_character_candidates(
         except Exception as exc:
             print(f"[rights_matting] Wikimedia character search warning ({query}): {exc}", flush=True)
 
+    # 3c. Club-kit anchored Wikimedia search when kit_context == 'club'
+    if kit_context == "club" and club_hint:
+        try:
+            club_hits = search_wikimedia_editorial_candidates(
+                query=f"{query} {club_hint}",
+                min_width=520,
+                min_height=520,
+                prefer_portrait=True,
+                boost_keywords=(boost_keywords or []) + [club_hint],
+                kit_context="club",
+                photo_style=photo_style,
+                exclude_titles=excluded,
+                require_subject_match=True,
+                is_background=False,
+            )
+            _add(club_hits[:5])
+        except Exception:
+            pass
+
+    # Final tier sort: for club matches, strictly prefer club-kit / non-international portraits first,
+    # then 2026/2025 -> 2024 -> older inside each kit tier.
+    _intl_check = (
+        "spain", "espana", "seleccion", "roja", "rfef", "brazil", "brasil", "selecao", "cbf",
+        "norway", "norge", "england", "france", "fff", "germany", "deutschland", "dfb",
+        "argentina", "portugal", "egypt", "netherlands", "belgium", "italy", "uruguay",
+        "colombia", "croatia", "poland", "morocco", "euro 2024", "euro_2024", "uefa euro",
+        "world cup", "world_cup", "copa america", "nations league", "national team", "olympic",
+        "france v spain", "spain v ", " v spain", " v france", " v brazil", " v norway",
+    )
+    _club_check = (
+        "fc barcelona", "barcelona", "barca", "real madrid", "madrid", "manchester city",
+        "man city", "bayern", "liverpool", "arsenal", "inter", "chelsea", "psg", "dortmund",
+        "bvb", "atletico", "la liga", "laliga", "premier league", "bundesliga", "serie a",
+        "champions league", "ucl", "camp nou", "etihad", "bernabeu", "anfield", "allianz",
+    )
+    if club_hint:
+        _club_check = _club_check + (_norm_ascii(club_hint),)
+
+    def _final_tier_key(m: EditorialPhotoMeta):
+        tl = _norm_ascii(m.title)
+        is_intl = any(tok in tl for tok in _intl_check)
+        is_club = any(tok in tl for tok in _club_check)
+        recency_tier = 2 if m.photo_year >= 2025 else (1 if m.photo_year == 2024 else 0)
+        if kit_context == "club":
+            # Tier: (1=not intl, 1=explicit club match, recency_tier, photo_year)
+            return (0 if is_intl else 1, 1 if is_club else 0, recency_tier, m.photo_year)
+        return (recency_tier, m.photo_year, 1 if is_intl else 0, 0)
+
+    combined.sort(key=_final_tier_key, reverse=True)
     return combined
 
 
