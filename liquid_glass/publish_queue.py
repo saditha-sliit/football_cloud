@@ -221,6 +221,54 @@ def _is_cp1_cp16_verified(item: Dict[str, Any]) -> tuple[bool, str]:
     return True, "CP1-CP19_VERIFIED_19/19"
 
 
+
+def _process_reschedule_queue(youtube, drive, hub_id: str, dry_run: bool = False) -> Dict[str, Any]:
+    """Process YOUTUBE_RESCHEDULE_QUEUE_*.json in hub_id to publish immediately or update publishAt."""
+    report: Dict[str, Any] = {"updated": [], "errors": [], "files_checked": 0}
+    if not hub_id:
+        return report
+    q = (
+        f"'{hub_id}' in parents and name contains 'YOUTUBE_RESCHEDULE_QUEUE_' "
+        "and name contains '.json' and trashed = false"
+    )
+    res = drive.files().list(q=q, fields="files(id, name)", pageSize=20).execute()
+    files = [f for f in res.get("files", []) if not f["name"].startswith("COMPLETED_")]
+    report["files_checked"] = len(files)
+    for fmeta in files:
+        fid, fname = fmeta["id"], fmeta["name"]
+        try:
+            raw = drive.files().get_media(fileId=fid).execute()
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            report["errors"].append(f"{fname}: read error {e}")
+            continue
+        entries = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for entry in entries:
+            vid = str(entry.get("video_id", "")).strip()
+            if not vid:
+                continue
+            pub_at = str(entry.get("publish_at") or "").strip()
+            priv = str(entry.get("privacy_status") or "public").strip().lower()
+            status_body: Dict[str, Any] = {"privacyStatus": "private", "publishAt": pub_at} if pub_at else {"privacyStatus": priv}
+            if dry_run or youtube is None:
+                print(f"[reschedule][DRY-RUN] Would update {vid} -> {status_body}")
+                report["updated"].append({"video_id": vid, "status": status_body})
+                continue
+            try:
+                youtube.videos().update(part="status", body={"id": vid, "status": status_body}).execute()
+                print(f"[reschedule] Updated {vid} -> {status_body}")
+                report["updated"].append({"video_id": vid, "status": status_body})
+            except Exception as e:
+                print(f"[reschedule] ERROR updating {vid}: {e}")
+                report["errors"].append(f"{vid}: {e}")
+        if not dry_run:
+            try:
+                drive.files().update(fileId=fid, body={"name": f"COMPLETED_{fname}"}).execute()
+            except Exception as e:
+                report["errors"].append(f"rename {fname}: {e}")
+    return report
+
+
 def run_publish_queue(
     approve_slugs: str = "",
     privacy_override: str = "keep_queue",
@@ -247,6 +295,7 @@ def run_publish_queue(
     cleanup_report = {}
     if run_cleanup:
         cleanup_report = process_cleanup_queue(youtube, drive, hub_id, dry_run=dry_run)
+    reschedule_report = _process_reschedule_queue(youtube, drive, hub_id, dry_run=dry_run)
 
     if not items:
         print("[publish_queue] V33_PUBLISH_QUEUE.json is empty or not found. Nothing to publish.")
@@ -255,7 +304,7 @@ def run_publish_queue(
             if run_replies
             else {}
         )
-        return {"published": [], "skipped": 0, "queue_url": queue_link, "cleanup": cleanup_report, "replies": reply_report}
+        return {"published": [], "skipped": 0, "queue_url": queue_link, "cleanup": cleanup_report, "reschedule": reschedule_report, "replies": reply_report}
 
     slug_tokens = {s.strip() for s in approve_slugs.split(",") if s.strip()}
     if "ALL_REVIEW" in slug_tokens:
@@ -430,7 +479,7 @@ def run_publish_queue(
     return {
         "published": published_results,
         "queue_url": queue_link,
-        "cleanup": cleanup_report,
+        "cleanup": cleanup_report, "reschedule": reschedule_report,
         "replies": reply_report,
     }
 

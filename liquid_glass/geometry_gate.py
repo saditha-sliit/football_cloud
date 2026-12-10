@@ -11,6 +11,7 @@ import re
 from typing import Dict, List, Sequence, Tuple
 
 from .timeline_spec import ElementBox, TimelineManifest
+from .tactical_board_engine import validate_tactical_board
 
 # 1080x1920 Two-Tier Cross-App Safe Zones
 TIER1_X_MIN, TIER1_X_MAX = 120, 888
@@ -279,6 +280,7 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
         if not any(k in _story_blob for k in ("vs", " v ", "edge", "battle", "head-to-head")):
             errors.append("CP17_STORY_FORMAT_MISMATCH: F5 Versus format must be used for a head-to-head comparison story.")
 
+    errors.extend(validate_tactical_board(manifest))
     if errors:
         raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))
 

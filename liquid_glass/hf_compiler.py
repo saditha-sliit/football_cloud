@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Dict, List
 
 from .spring_baker import export_springs_js_snippet
-from .timeline_spec import TimelineManifest, ms_to_sec
+from .timeline_spec import TimelineManifest
+from .tactical_board_engine import render_f1_tactical_svg, render_f3_tactical_svg, ms_to_sec
 
 
 def _build_svg_lens_defs(manifest: TimelineManifest) -> str:
@@ -573,7 +574,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     meter_banner_title = html.escape(str(p.get("meter_label") or ("TRANSFER CERTAINTY LADDER" if _is_transfer else "MATCH IMPACT METER")))
     meter_steps = p.get("meter_steps") or (["RUMOR", "REPORTED", "AGREED", "OFFICIAL"] if _is_transfer else ["BUILD-UP", "MOMENTUM", "DECISIVE", "FULL-TIME"])
     meter_steps_html = "".join(f"<span>{html.escape(str(s).upper())}</span>" for s in meter_steps[:4])
-    f1_tactical_svg = _build_f1_tactical_svg(manifest)
+    f1_tactical_svg = render_f1_tactical_svg(manifest)
     certainty_stage = int(p.get("certainty_stage", 1))
     quote_text = html.escape(str(p.get("quote_text", "")))
     quote_source = html.escape(str(p.get("quote_source", "Per Spanish Reports • Dec 2026")))
@@ -1049,7 +1050,7 @@ def _compile_format3_html(manifest: TimelineManifest) -> str:
             <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:30px;font-weight:800;color:#67E8F9;letter-spacing:0.05em;">{pitch_subtitle}</span>
             <span class="club-badge">{html.escape(str(p.get("target_club_code", "BAR")))}</span>
           </div>
-{_build_f3_tactical_svg(manifest)}
+{render_f3_tactical_svg(manifest)}
         </div>
       </div>
 
