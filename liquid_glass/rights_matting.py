@@ -75,7 +75,7 @@ HARD_REJECT_TOKENS = (
     "museum", "museo", "ticket", "turnstile", "metro", "station", "parking", "sign",
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
-    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel",
+    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel", "laureus", "ea sports", "red carpet", "gala", "ceremony", "ballon d",
     "concert", "rammstein", "coldplay", "taylor swift", "beyonce", "adele", "celine", "dion", "microphone", "tour", "performance", "festival", "singer", "band", "stage", "music",
     "mosque", "masjid", "minaret", "church", "cathedral", "temple", "grave", "cemetery",
     "nfl", "american football", "touchdown", "yard line", "dolphins", "commanders", "falcons",

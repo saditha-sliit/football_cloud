@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 
 
 def check_single_static_image_freeze(
@@ -32,8 +31,9 @@ def check_single_static_image_freeze(
 
     try:
         import cv2
-    except ImportError:
-        return True, {"skipped": True, "reason": "cv2 not installed"}
+        import numpy as np
+    except ImportError as exc:
+        return True, {"skipped": True, "reason": f"missing dependency: {exc}"}
 
     cap = cv2.VideoCapture(str(mp4_path))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -43,7 +43,7 @@ def check_single_static_image_freeze(
 
     # Sample evenly from 10% to 90% of video duration
     indices = [int(total_frames * (0.10 + 0.80 * i / max(1, sample_count - 1))) for i in range(sample_count)]
-    crops: List[np.ndarray] = []
+    crops: List[Any] = []
     for idx in indices:
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
         ok, frame = cap.read()
