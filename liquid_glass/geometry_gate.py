@@ -271,8 +271,13 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                 )
 
     # Format-specific backend data contract (single canonical check for F1–F6)
-    if fmt == "F1" and strict_agent and not (isinstance(p.get("dossier_tiles"), list) and len(p.get("dossier_tiles")) >= 2):
-        errors.append("CP17_BACKEND_DATA_CONTRACT: F1 requires payload.dossier_tiles (>=2 items).")
+    if fmt == "F1" and strict_agent:
+        if not (isinstance(p.get("dossier_tiles"), list) and len(p.get("dossier_tiles")) >= 2):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F1 requires payload.dossier_tiles (>=2 items).")
+        if not str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or "").strip():
+            errors.append("CP17_F1_QUOTE_REQUIRED: F1 requires non-empty payload.quote_text so the mid-card glass panel never renders empty quotes.")
+        if not str(p.get("verdict_left") or "").strip() or not str(p.get("verdict_right") or "").strip():
+            errors.append("CP17_F1_VERDICT_CHIPS_REQUIRED: F1 requires non-empty payload.verdict_left and payload.verdict_right labels.")
     elif fmt == "F2":
         if not str(p.get("speaker_name") or p.get("speaker") or "").strip() or not str(p.get("quote_text") or p.get("quote_clause_1") or p.get("quote") or "").strip():
             errors.append("CP17_BACKEND_DATA_CONTRACT: F2 requires speaker_name and quote_text.")
@@ -389,6 +394,9 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                         hs_f, he_f = float(hs), float(he)
                         if hs_f < 0.0 or he_f <= hs_f or hs_f < prev_start:
                             errors.append(f"CP22_HERO_TIMING_INVALID: {fmt} hero #{idx_h} timing ({hs_f}s-{he_f}s) must be sequential.")
+                        dur_cap = float(getattr(manifest, "duration_sec", 0.0) or 0.0)
+                        if dur_cap > 0 and hs_f >= dur_cap:
+                            errors.append(f"CP22_HERO_OUTSIDE_DURATION: {fmt} hero #{idx_h} start_sec ({hs_f}s) >= format duration ({dur_cap}s).")
                         prev_start = hs_f
                     except (TypeError, ValueError):
                         errors.append(f"CP22_HERO_TIMING_MISSING: {fmt} hero #{idx_h} requires start_sec and end_sec.")

@@ -957,7 +957,10 @@ def _build_qa_contact_sheet(mp4_path: Path, out_jpg: Path) -> Optional[Path]:
             capture_output=True, text=True, timeout=15,
         )
         dur = float((probe.stdout or "28").strip() or "28")
-        stamps = [1.0, 4.0, 9.0, 15.0, min(22.0, max(16.0, dur - 5.0)), max(1.5, dur - 1.5)]
+        if dur >= 24.0:
+            stamps = [1.0, 4.0, 9.0, 15.0, min(22.0, max(16.0, dur - 5.0)), max(1.5, dur - 1.5)]
+        else:
+            stamps = [round(max(0.2, min(dur - 0.25, dur * r)), 2) for r in (0.06, 0.22, 0.40, 0.58, 0.76, 0.92)]
         pw, ph = 360, 640
         sheet = Image.new("RGB", (pw * 3, ph * 2), (10, 14, 24))
         draw = ImageDraw.Draw(sheet)

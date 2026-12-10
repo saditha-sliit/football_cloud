@@ -629,7 +629,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         _cs_str = str(_cs_raw or "").strip().upper()
         _cs_map = {"RUMOR": 0, "RUMOUR": 0, "BUILD-UP": 0, "REPORTED": 1, "TALKS": 1, "MOMENTUM": 1, "AGREED": 2, "ADVANCED": 2, "DECISIVE": 2, "OFFICIAL": 3, "CONFIRMED": 3, "FULL-TIME": 3, "DONE": 3}
         certainty_stage = int(_cs_str) if _cs_str.isdigit() else _cs_map.get(_cs_str, 1)
-    quote_text = html.escape(str(p.get("quote_text", "")))
+    quote_text = html.escape(str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or p.get("subline") or ""))
     quote_source = html.escape(str(p.get("quote_source") or p.get("source_attribution") or ""))
     tactical_role = html.escape(str(p.get("tactical_role") or ""))
     metric_a_lbl = html.escape(str(p.get("tactical_metric_a_label") or ""))
@@ -637,8 +637,8 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     metric_b_lbl = html.escape(str(p.get("tactical_metric_b_label") or ""))
     metric_b_val = html.escape(str(p.get("tactical_metric_b_val") or ""))
     verdict_q = html.escape(str(p.get("verdict_question") or p.get("verdict_cta") or ""))
-    chip_left = html.escape(str(p.get("verdict_left") or ""))
-    chip_right = html.escape(str(p.get("verdict_right") or ""))
+    chip_left = html.escape(str(p.get("verdict_left") or "YES"))
+    chip_right = html.escape(str(p.get("verdict_right") or "NO"))
 
     tile_html_parts = []
     for idx, t in enumerate(tiles):
