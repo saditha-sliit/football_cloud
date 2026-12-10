@@ -261,24 +261,38 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
     if pd:
         pd_nodes = pd.get("nodes") or []
         pd_passes = pd.get("passes") or []
-        for idx_n, nd in enumerate(pd_nodes[:3], start=1):
-            if isinstance(nd, dict) and f"lbl_{idx_n}" not in tb:
-                tb[f"lbl_{idx_n}"] = {
-                    "x": int(nd.get("x", 150 + idx_n * 140)),
-                    "y": int(nd.get("y", 320)),
-                    "label": str(nd.get("label") or nd.get("name") or f"NODE {idx_n}"),
-                }
+        node_xy_map: Dict[str, List[int]] = {}
+        for idx_n, nd in enumerate(pd_nodes, start=1):
+            if isinstance(nd, dict):
+                nx = int(nd.get("x", 150 + idx_n * 140))
+                ny = int(nd.get("y", 320))
+                nlabel = str(nd.get("label") or nd.get("name") or f"NODE {idx_n}")
+                for key_cand in (nd.get("id"), nd.get("label"), nd.get("name")):
+                    if key_cand is not None and str(key_cand).strip():
+                        node_xy_map[str(key_cand).strip()] = [nx, ny]
+                if idx_n <= 3 and f"lbl_{idx_n}" not in tb:
+                    tb[f"lbl_{idx_n}"] = {"x": nx, "y": ny, "label": nlabel}
+
+        def _resolve_pt(val: Any, default_xy: List[int]) -> List[int]:
+            if isinstance(val, (list, tuple)) and len(val) == 2:
+                try:
+                    return [int(float(val[0])), int(float(val[1]))]
+                except (TypeError, ValueError):
+                    return default_xy
+            if isinstance(val, str) and val.strip() in node_xy_map:
+                return node_xy_map[val.strip()]
+            return default_xy
+
         path_keys = ("path_decoy", "path_pass", "path_arc")
         for idx_p, ps in enumerate(pd_passes[:3]):
             if isinstance(ps, dict) and path_keys[idx_p] not in tb:
-                fr = ps.get("from") or [180, 310]
-                to = ps.get("to") or [360, 175]
-                if len(fr) == 2 and len(to) == 2:
-                    mx = int((fr[0] + to[0]) / 2 + int(ps.get("curve_dx", 0)))
-                    my = int((fr[1] + to[1]) / 2 + int(ps.get("curve_dy", -24)))
-                    tb[path_keys[idx_p]] = f"M {int(fr[0])} {int(fr[1])} Q {mx} {my} {int(to[0])} {int(to[1])}"
-                if idx_p == len(pd_passes[:3]) - 1 and "target_xy" not in tb and len(to) == 2:
-                    tb["target_xy"] = [int(to[0]), int(to[1])]
+                fr = _resolve_pt(ps.get("from"), [180, 310])
+                to = _resolve_pt(ps.get("to"), [360, 175])
+                mx = int((fr[0] + to[0]) / 2 + int(ps.get("curve_dx", 0)))
+                my = int((fr[1] + to[1]) / 2 + int(ps.get("curve_dy", -24)))
+                tb[path_keys[idx_p]] = f"M {fr[0]} {fr[1]} Q {mx} {my} {to[0]} {to[1]}"
+                if idx_p == len(pd_passes[:3]) - 1 and "target_xy" not in tb:
+                    tb["target_xy"] = [to[0], to[1]]
 
     blob = " ".join([
         str(manifest.slug or ""),
@@ -697,7 +711,7 @@ def render_f3_tactical_svg(manifest: TimelineManifest) -> str:
             <!-- Animated Target Zone -->
             <g id="f3-zone-box" opacity="0">
               <rect x="{f3_zx}" y="{f3_zy}" width="{f3_zw}" height="{f3_zh}" rx="12" fill="rgba(103,232,249,0.14)" stroke="#67E8F9" stroke-width="2.2" stroke-dasharray="7 5"/>
-              <text x="{f3_zx + f3_zw // 2}" y="{f3_zy + 18}" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="11.5" font-weight="800">{html.escape(spec.zone_label)}</text>
+              <rect x="{f3_zx + 4}" y="{f3_zy + f3_zh - 22}" width="{min(f3_zw - 8, max(84, len(spec.zone_label) * 7 + 14))}" height="18" rx="4" fill="rgba(6,12,24,0.88)"/><text x="{f3_zx + 10}" y="{f3_zy + f3_zh - 10}" fill="#67E8F9" font-family="Inter,sans-serif" font-size="10" font-weight="800">{html.escape(spec.zone_label)}</text>
             </g>
 
             <!-- Opponent Defenders -->

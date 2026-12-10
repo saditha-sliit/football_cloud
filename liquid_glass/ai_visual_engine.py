@@ -655,6 +655,52 @@ def _find_best_clean_action_window(
     return round(best_start, 2), has_wm
 
 
+def verify_trimmed_video_clean(out_mp4: Path, clip_sec: float = 5.5) -> Tuple[bool, str]:
+    """CP20 Post-Trim Checkpoint: verify trimmed 9:16 clip has clean on-pitch action and zero persistent watermarks."""
+    if not out_mp4.exists() or out_mp4.stat().st_size < 40_000:
+        return False, "CP20_EMPTY_OR_MISSING_MP4"
+    probe_dir = out_mp4.parent / f"_cp20_verify_{out_mp4.stem}"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    clean_cnt = 0
+    wm_cnt = 0
+    sampled = 0
+    try:
+        dur = max(1.0, float(clip_sec))
+        for idx, frac in enumerate((0.10, 0.30, 0.50, 0.70, 0.90), start=1):
+            ts = max(0.0, min(dur - 0.15, dur * frac))
+            jpg = probe_dir / f"f_{idx}.jpg"
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(out_mp4), "-frames:v", "1", "-q:v", "5", str(jpg)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode != 0 or not jpg.exists():
+                continue
+            sampled += 1
+            is_clean, _g, _t, _l, c_boxes = _score_frame_for_clean_action(jpg)
+            if is_clean:
+                clean_cnt += 1
+            if c_boxes:
+                wm_cnt += 1
+    finally:
+        for f in probe_dir.glob("*"):
+            f.unlink(missing_ok=True)
+        try:
+            probe_dir.rmdir()
+        except OSError:
+            pass
+
+    if sampled < 2:
+        return False, f"CP20_UNREADABLE_TRIMMED_VIDEO (sampled={sampled})"
+    clean_ratio = clean_cnt / float(sampled)
+    if clean_ratio < 0.70:
+        return False, f"CP20_NON_ACTION_OR_TEXT_FRAMES (clean={clean_cnt}/{sampled})"
+    if wm_cnt >= 2:
+        return False, f"CP20_WATERMARK_PERSISTED (wm_frames={wm_cnt}/{sampled})"
+    return True, f"OK (clean={clean_cnt}/{sampled}, wm={wm_cnt}/{sampled})"
+
+
 def _normalize_video_to_9x16(
     raw_mp4: Path,
     out_mp4: Path,
@@ -664,52 +710,66 @@ def _normalize_video_to_9x16(
     target_w: int = 1080,
     target_h: int = 1920,
 ) -> bool:
-    """Scan for clean on-pitch action, zoom-trim corner watermarks, and normalize to 9:16 1080x1920 30fps."""
+    """Scan for clean on-pitch action, zoom-trim corner watermarks, verify CP20 post-trim, and normalize to 9:16."""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     clean_start, has_wm = _find_best_clean_action_window(raw_mp4, clip_sec=clip_sec, preferred_start=start_sec)
     if clean_start is None:
+        print(f"[CP20_VIDEO_TRIM_WATERMARK_GATE] REJECTED {raw_mp4.name}: no clean on-pitch action window found.", flush=True)
         return False
 
-    trim_frac = 0.90 if has_wm else 0.94
-    vf = (
-        f"crop=iw*{trim_frac:.2f}:ih*{trim_frac:.2f}:iw*{(1.0 - trim_frac) / 2.0:.3f}:ih*{(1.0 - trim_frac) / 2.0:.3f},"
-        f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-        f"crop={target_w}:{target_h},"
-        f"fps=30,"
-        f"eq=brightness=-0.06:contrast=1.08:saturation=1.10"
-    )
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-ss",
-        f"{max(0.0, clean_start):.2f}",
-        "-i",
-        str(raw_mp4),
-        "-t",
-        f"{clip_sec:.2f}",
-        "-vf",
-        vf,
-        "-an",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "22",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(out_mp4),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 40_000:
-        cmd[3] = "0.00"
+    trim_attempts = [0.90, 0.85] if has_wm else [0.94, 0.86]
+    cp20_ok = False
+    cp20_reason = "NOT_RUN"
+    for attempt_idx, trim_frac in enumerate(trim_attempts, start=1):
+        vf = (
+            f"crop=iw*{trim_frac:.2f}:ih*{trim_frac:.2f}:iw*{(1.0 - trim_frac) / 2.0:.3f}:ih*{(1.0 - trim_frac) / 2.0:.3f},"
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+            f"crop={target_w}:{target_h},"
+            f"fps=30,"
+            f"eq=brightness=-0.06:contrast=1.08:saturation=1.10"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{max(0.0, clean_start):.2f}",
+            "-i",
+            str(raw_mp4),
+            "-t",
+            f"{clip_sec:.2f}",
+            "-vf",
+            vf,
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 40_000:
             out_mp4.unlink(missing_ok=True)
-            return False
+            cp20_reason = "FFMPEG_TRIM_FAILED"
+            break
+        cp20_ok, cp20_reason = verify_trimmed_video_clean(out_mp4, clip_sec=clip_sec)
+        if cp20_ok:
+            break
+        if "WATERMARK_PERSISTED" in cp20_reason and attempt_idx < len(trim_attempts):
+            print(f"[CP20_VIDEO_TRIM_WATERMARK_GATE] Watermark detected on {out_mp4.name} — retrying tighter zoom-trim...", flush=True)
+            continue
+        break
+
+    if not cp20_ok:
+        print(f"[CP20_VIDEO_TRIM_WATERMARK_GATE] FAILED {out_mp4.name}: {cp20_reason}", flush=True)
+        out_mp4.unlink(missing_ok=True)
+        return False
 
     poster_cmd = [
         "ffmpeg",

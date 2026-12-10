@@ -531,10 +531,28 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
         out["heroes"] = _fetch_cutout_list(hero_ids, "hero")
         if out["heroes"]:
             manifest.payload["contains_synthetic_media"] = True
+    def _dedup_paths(paths: list[Path]) -> list[Path]:
+        if len(paths) < 2:
+            return paths
+        import hashlib as _hl
+        seen, uniq = set(), []
+        for _p in paths:
+            dig = _hl.sha256(_p.read_bytes()).hexdigest()
+            if dig in seen:
+                print(f"[render_pipeline] Skipping duplicate cutout {_p.name} (identical hash)", flush=True)
+                continue
+            seen.add(dig)
+            uniq.append(_p)
+        return uniq
+
     if left_ids:
-        out["left"] = _fetch_cutout_list(left_ids, "left")
+        out["left"] = _dedup_paths(_fetch_cutout_list(left_ids, "left"))
+        if out["left"]:
+            manifest.payload["contains_synthetic_media"] = True
     if right_ids:
-        out["right"] = _fetch_cutout_list(right_ids, "right")
+        out["right"] = _dedup_paths(_fetch_cutout_list(right_ids, "right"))
+        if out["right"]:
+            manifest.payload["contains_synthetic_media"] = True
 
     if bg_vid_entries:
         default_seg_sec = max(4.5, round(float(manifest.duration_sec or 15.0) / max(1, min(5, len(bg_vid_entries))) + 1.5, 2))
@@ -753,6 +771,14 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
             print(
                 f"[render_pipeline] Video-First Z1 active: {len(vid_pairs)}x 9:16 (1080x1920) match clips ready.",
                 flush=True,
+            )
+
+    if strict_agent and os.environ.get("V33_DISABLE_VIDEO_BG", "").strip() != "1":
+        verified_bg_vids = sorted(assets_dir.glob("bg_vid_*.mp4"))
+        if not verified_bg_vids:
+            raise RuntimeError(
+                "CP20_VIDEO_TRIM_WATERMARK_FAILED: Zero Z1 background video clips passed clean on-pitch action "
+                "and watermark-free trim verification. Re-trim or replace bg_video_segments with clean match action."
             )
 
     if allow_network and not strict_agent and len(fetched_bgs) < len(bg_slots):
