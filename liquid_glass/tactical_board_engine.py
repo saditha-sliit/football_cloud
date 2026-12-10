@@ -252,9 +252,33 @@ def _pill_width(label: str, min_w: int = 62, char_w: float = 8.0, pad: int = 18)
 def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
     """Resolve a 100% story-specific, zero-overlap TacticalBoardSpec from any manifest."""
     p = manifest.payload or {}
-    tb = p.get("tactical_board") if isinstance(p.get("tactical_board"), dict) else {}
+    tb = dict(p.get("tactical_board") or {}) if isinstance(p.get("tactical_board"), dict) else {}
     if not tb and isinstance(p.get("tactical_board_script"), dict):
-        tb = p.get("tactical_board_script")
+        tb = dict(p.get("tactical_board_script") or {})
+    pd = tb.get("passing_data") if isinstance(tb.get("passing_data"), dict) else (
+        p.get("passing_data") if isinstance(p.get("passing_data"), dict) else None
+    )
+    if pd:
+        pd_nodes = pd.get("nodes") or []
+        pd_passes = pd.get("passes") or []
+        for idx_n, nd in enumerate(pd_nodes[:3], start=1):
+            if isinstance(nd, dict) and f"lbl_{idx_n}" not in tb:
+                tb[f"lbl_{idx_n}"] = {
+                    "x": int(nd.get("x", 150 + idx_n * 140)),
+                    "y": int(nd.get("y", 320)),
+                    "label": str(nd.get("label") or nd.get("name") or f"NODE {idx_n}"),
+                }
+        path_keys = ("path_decoy", "path_pass", "path_arc")
+        for idx_p, ps in enumerate(pd_passes[:3]):
+            if isinstance(ps, dict) and path_keys[idx_p] not in tb:
+                fr = ps.get("from") or [180, 310]
+                to = ps.get("to") or [360, 175]
+                if len(fr) == 2 and len(to) == 2:
+                    mx = int((fr[0] + to[0]) / 2 + int(ps.get("curve_dx", 0)))
+                    my = int((fr[1] + to[1]) / 2 + int(ps.get("curve_dy", -24)))
+                    tb[path_keys[idx_p]] = f"M {int(fr[0])} {int(fr[1])} Q {mx} {my} {int(to[0])} {int(to[1])}"
+                if idx_p == len(pd_passes[:3]) - 1 and "target_xy" not in tb and len(to) == 2:
+                    tb["target_xy"] = [int(to[0]), int(to[1])]
 
     blob = " ".join([
         str(manifest.slug or ""),
@@ -482,7 +506,7 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
 def _render_player_pill(gid: str, cx: int, cy: int, label: str, accent: str, fill_dot: str) -> str:
     """Render a clean, auto-sized, zero-overflow tactical player pill with jersey dot."""
     esc = html.escape(label)
-    w = _pill_width(label, min_w=70, char_w=7.6, pad=26)
+    w = _pill_width(label, min_w=82, char_w=9.4, pad=36)
     # Clamp horizontally inside SVG canvas [18 .. 702]
     x = max(18, min(702 - w, cx - w // 2))
     y = max(62, min(352, cy - 13))

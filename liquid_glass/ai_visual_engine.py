@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from .rights_matting import (
     _has_real_transparency,
@@ -445,6 +445,216 @@ def _score_bg_video_meta(title: str, uploader: str) -> int:
     return score
 
 
+def _score_frame_for_clean_action(img_path: Path) -> Tuple[bool, float, float, float, list[tuple[int, int, int, int]]]:
+    """V33.1 / V28.9 Pure-Pillow Frame-by-Frame On-Pitch Action & Text/Watermark Detector.
+
+    Rejects:
+      - Dark/black transition frames (mean_luma < 24)
+      - Bright white/gray intro title slates, 3D text cards & giant static club crest banners
+        (mean_luma > 162 with low green-pitch ratio, or heavy white/gray graphic backgrounds)
+      - Baked-in top/bottom text banners & intro slates
+      - Flags 4-corner channel watermarks (outer 13% x 10%) for clean zoom-trim
+    Returns: (is_clean_action, green_pitch_ratio, text_score, mean_luma, corner_boxes)
+    """
+    try:
+        with Image.open(img_path) as im:
+            rgb = im.convert("RGB")
+        ow, oh = rgb.size
+        sw = 320
+        sh = max(48, int(round(oh * (sw / float(ow)))))
+        small = rgb.resize((sw, sh), Image.Resampling.BILINEAR)
+        gray = small.convert("L")
+        edges = gray.filter(ImageFilter.FIND_EDGES)
+        r_px = small.load()
+        g_px = gray.load()
+        e_px = edges.load()
+
+        luma_sum = 0
+        green_hits = 0
+        bright_flat_hits = 0
+        samples_n = 0
+        for y in range(0, sh, 2):
+            for x in range(0, sw, 2):
+                samples_n += 1
+                lv = g_px[x, y]
+                luma_sum += lv
+                r, g, b = r_px[x, y]
+                if g >= 52 and g > r * 1.07 and g > b * 1.12:
+                    green_hits += 1
+                if lv >= 205 and abs(r - g) < 18 and abs(g - b) < 18:
+                    bright_flat_hits += 1
+
+        mean_luma = luma_sum / float(max(1, samples_n))
+        green_ratio = green_hits / float(max(1, samples_n))
+        white_bg_ratio = bright_flat_hits / float(max(1, samples_n))
+
+        if mean_luma < 24.0:
+            return False, round(green_ratio, 3), 2.5, round(mean_luma, 1), []
+        if white_bg_ratio >= 0.28 and green_ratio < 0.08:
+            return False, round(green_ratio, 3), 2.2, round(mean_luma, 1), []
+        if mean_luma > 162.0 and green_ratio < 0.07:
+            return False, round(green_ratio, 3), 2.0, round(mean_luma, 1), []
+
+        cols, rows = 16, 12
+        cw, ch = sw / float(cols), sh / float(rows)
+        text_score = 0.0
+        for r_idx in (0, 1, 2, rows - 2, rows - 1):
+            if r_idx < 0 or r_idx >= rows:
+                continue
+            y0, y1 = int(r_idx * ch), min(sh, int((r_idx + 1) * ch))
+            for c_idx in range(cols):
+                x0, x1 = int(c_idx * cw), min(sw, int((c_idx + 1) * cw))
+                cnt = 0
+                hits = 0
+                for y in range(y0, y1):
+                    for x in range(x0, x1):
+                        cnt += 1
+                        if g_px[x, y] >= 200 and e_px[x, y] >= 68:
+                            hits += 1
+                ratio = hits / float(max(1, cnt))
+                if ratio >= 0.045:
+                    text_score += ratio
+
+        if green_ratio < 0.06:
+            cy0, cy1 = int(sh * 0.25), int(sh * 0.75)
+            cx0, cx1 = int(sw * 0.15), int(sw * 0.85)
+            c_cnt = 0
+            c_edges = 0
+            for y in range(cy0, cy1, 2):
+                for x in range(cx0, cx1, 2):
+                    c_cnt += 1
+                    if e_px[x, y] >= 60 and g_px[x, y] >= 150:
+                        c_edges += 1
+            if (c_edges / float(max(1, c_cnt))) >= 0.06:
+                text_score += 0.65
+
+        corner_boxes: list[tuple[int, int, int, int]] = []
+        corner_zones = [
+            (0, 0, int(sw * 0.13), int(sh * 0.10)),
+            (int(sw * 0.87), 0, sw, int(sh * 0.10)),
+            (0, int(sh * 0.90), int(sw * 0.13), sh),
+            (int(sw * 0.87), int(sh * 0.90), sw, sh),
+        ]
+        for (zx0, zy0, zx1, zy1) in corner_zones:
+            cnt = 0
+            wm_hits = 0
+            for y in range(zy0, zy1):
+                for x in range(zx0, zx1):
+                    cnt += 1
+                    if g_px[x, y] >= 196 and e_px[x, y] >= 70:
+                        wm_hits += 1
+            if (wm_hits / float(max(1, cnt))) >= 0.045:
+                bx0 = max(2, int((zx0 / float(sw)) * ow))
+                by0 = max(2, int((zy0 / float(sh)) * oh))
+                bx1 = min(ow - 2, int((zx1 / float(sw)) * ow))
+                by1 = min(oh - 2, int((zy1 / float(sh)) * oh))
+                if bx1 - bx0 >= 12 and by1 - by0 >= 12:
+                    corner_boxes.append((bx0, by0, bx1 - bx0, by1 - by0))
+
+        is_clean = (text_score < 0.40) and (green_ratio >= 0.08) and (white_bg_ratio < 0.20)
+        return is_clean, round(green_ratio, 3), round(text_score, 3), round(mean_luma, 1), corner_boxes
+    except Exception:
+        return True, 0.10, 0.0, 80.0, []
+
+
+def _find_best_clean_action_window(
+    raw_mp4: Path,
+    clip_sec: float,
+    preferred_start: float = 0.0,
+) -> Tuple[Optional[float], bool]:
+    """Scan downloaded clip frame-by-frame to locate the cleanest on-pitch action window.
+
+    Skips YouTube intros, text title-slates, giant static club crests, and blank frames.
+    Returns `(best_start_sec, has_corner_watermark)` or `(None, False)` if no clean action exists.
+    """
+    try:
+        probe = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,duration",
+                "-show_entries", "format=duration",
+                "-of", "json", str(raw_mp4),
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        ).decode("utf-8", errors="replace")
+        pdata = json.loads(probe)
+        st = (pdata.get("streams") or [{}])[0]
+        dur = float(st.get("duration") or (pdata.get("format") or {}).get("duration") or 0.0)
+    except Exception:
+        dur = 0.0
+
+    if dur <= 1.2:
+        return max(0.0, preferred_start), False
+
+    max_samples = min(18, max(6, int(dur // 1.0)))
+    start_scan = 1.5 if dur >= max(clip_sec + 4.0, 14.0) else 0.3
+    end_scan = max(start_scan + 0.5, dur - 0.5)
+    step = max(0.6, (end_scan - start_scan) / float(max(1, max_samples - 1)))
+
+    samples = []
+    tmp_dir = raw_mp4.parent
+    t = start_scan
+    idx = 0
+    while t <= end_scan and idx < max_samples:
+        jpg = tmp_dir / f"_act_scan_{raw_mp4.stem}_{idx}.jpg"
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", str(raw_mp4), "-vframes", "1", "-q:v", "4", str(jpg)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False,
+        )
+        if jpg.exists():
+            is_clean, g_ratio, t_score, luma, c_boxes = _score_frame_for_clean_action(jpg)
+            samples.append({
+                "t": round(t, 2),
+                "clean": is_clean,
+                "green": g_ratio,
+                "text": t_score,
+                "has_wm": bool(c_boxes),
+            })
+            jpg.unlink(missing_ok=True)
+        t += step
+        idx += 1
+
+    if not samples:
+        return max(0.0, preferred_start), False
+
+    clean_spans = []
+    cur: list[dict[str, Any]] = []
+    for s in samples:
+        if s["clean"]:
+            cur.append(s)
+        else:
+            if cur:
+                clean_spans.append(cur)
+                cur = []
+    if cur:
+        clean_spans.append(cur)
+
+    if not clean_spans:
+        print(f"[ai_visual_engine] Rejected non-action/title-card clip {raw_mp4.name} (0/{len(samples)} clean frames)", flush=True)
+        return None, False
+
+    def _span_score(sp: list[dict[str, Any]]) -> float:
+        span_dur = max(step, sp[-1]["t"] - sp[0]["t"] + step)
+        avg_g = sum(x["green"] for x in sp) / len(sp)
+        avg_t = sum(x["text"] for x in sp) / len(sp)
+        fit_bonus = 2.0 if span_dur >= min(clip_sec, dur * 0.5) else 0.0
+        return fit_bonus + min(span_dur, clip_sec * 1.5) * 0.35 + avg_g * 8.0 - avg_t * 3.0
+
+    best_sp = max(clean_spans, key=_span_score)
+    best_start = max(0.0, best_sp[0]["t"] - 0.2)
+    if dur > clip_sec and best_start + clip_sec > dur:
+        best_start = max(0.0, dur - clip_sec)
+    has_wm = any(x["has_wm"] for x in best_sp)
+    avg_green = sum(x["green"] for x in best_sp) / len(best_sp)
+    print(
+        f"[ai_visual_engine] Clean action window locked on {raw_mp4.name}: "
+        f"start={best_start:.2f}s (green={avg_green:.2f}, wm_trim={'ON' if has_wm else 'OFF'})",
+        flush=True,
+    )
+    return round(best_start, 2), has_wm
+
+
 def _normalize_video_to_9x16(
     raw_mp4: Path,
     out_mp4: Path,
@@ -454,9 +664,16 @@ def _normalize_video_to_9x16(
     target_w: int = 1080,
     target_h: int = 1920,
 ) -> bool:
-    """Center-crop & normalize any landscape/vertical video to exact 9:16 1080x1920 30fps muted H.264."""
+    """Scan for clean on-pitch action, zoom-trim corner watermarks, and normalize to 9:16 1080x1920 30fps."""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    clean_start, has_wm = _find_best_clean_action_window(raw_mp4, clip_sec=clip_sec, preferred_start=start_sec)
+    if clean_start is None:
+        return False
+
+    trim_frac = 0.90 if has_wm else 0.94
     vf = (
+        f"crop=iw*{trim_frac:.2f}:ih*{trim_frac:.2f}:iw*{(1.0 - trim_frac) / 2.0:.3f}:ih*{(1.0 - trim_frac) / 2.0:.3f},"
         f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
         f"crop={target_w}:{target_h},"
         f"fps=30,"
@@ -466,7 +683,7 @@ def _normalize_video_to_9x16(
         "ffmpeg",
         "-y",
         "-ss",
-        f"{max(0.0, start_sec):.2f}",
+        f"{max(0.0, clean_start):.2f}",
         "-i",
         str(raw_mp4),
         "-t",
@@ -488,14 +705,12 @@ def _normalize_video_to_9x16(
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 40_000:
-        # Retry from t=0 if start_sec was past end of short clip
         cmd[3] = "0.00"
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 40_000:
             out_mp4.unlink(missing_ok=True)
             return False
 
-    # Extract crisp matching 1080x1920 poster frame at mid-clip
     poster_cmd = [
         "ffmpeg",
         "-y",
