@@ -38,6 +38,7 @@ from .rights_matting import (
     download_wikimedia_photo,
     fetch_wikimedia_file_by_title,
     is_grayscale_image,
+    is_modern_vivid_background,
     is_sharp_enough,
     is_valid_cutout,
     matte_subject_birefnet,
@@ -291,7 +292,13 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         bg_queries.extend([str(q).strip() for q in p["wikimedia_bg_queries"] if str(q).strip()])
     if p.get("wikimedia_bg_query"):
         bg_queries.append(str(p["wikimedia_bg_query"]).strip())
-    bg_queries.extend(["Camp Nou night", "Anfield night", "Allianz Arena night", "football stadium night"])
+    bg_queries.extend([
+        "Emirates Stadium night floodlights",
+        "Anfield stadium night floodlights",
+        "Camp Nou night floodlights",
+        "Allianz Arena night",
+        "football stadium night floodlights",
+    ])
     bg_boost = p.get("bg_boost_keywords") or []
 
     bg_clubs: list[str] = []
@@ -327,7 +334,8 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                 bg_meta = pool_cands[cand_idx]
                 cand_idx += 1
                 if download_wikimedia_photo(bg_meta, slot_path):
-                    if is_grayscale_image(slot_path):
+                    if is_grayscale_image(slot_path) or not is_modern_vivid_background(slot_path):
+                        print(f"[render_pipeline] Rejected old/dull/blurry BG: {bg_meta.title}", flush=True)
                         slot_path.unlink(missing_ok=True)
                         continue
                     try:

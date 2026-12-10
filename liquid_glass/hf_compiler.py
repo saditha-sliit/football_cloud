@@ -99,7 +99,7 @@ def _shared_css() -> str:
       height: 100%;
       object-fit: contain;
       object-position: center bottom;
-      filter: drop-shadow(0 20px 40px rgba(0,0,0,0.65));
+      filter: brightness(1.05) contrast(1.04) drop-shadow(0 16px 28px rgba(0,0,0,0.48));
     }
     .z3-dual-side {
       position: relative;
@@ -111,7 +111,7 @@ def _shared_css() -> str:
       height: 100%;
       object-fit: contain;
       object-position: center top;
-      filter: drop-shadow(0 18px 36px rgba(0,0,0,0.55));
+      filter: brightness(1.05) contrast(1.04) drop-shadow(0 14px 24px rgba(0,0,0,0.45));
     }
     .z4-layer {
       position: absolute;

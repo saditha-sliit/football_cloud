@@ -127,11 +127,20 @@ def run_drive_live(
         raise RuntimeError("VIRAL_HUB_FOLDER_ID is required for DRIVE_LIVE mode.")
 
     drive = get_drive_service()
-    from .drive_queue import REVIEW_FOLDER_NAME, ensure_review_folder, load_publish_queue, save_publish_queue
+    from .drive_queue import (
+        REVIEW_FOLDER_NAME,
+        ensure_review_folder,
+        load_publish_queue,
+        prune_deleted_queue_entries,
+        save_publish_queue,
+    )
     if not archive_id:
         archive_id = ensure_review_folder(drive, hub_id, "V33_PROCESSED_MANIFESTS")
     rev_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
-    existing_q_items, _, _ = load_publish_queue(drive, rev_id)
+    existing_q_items, existing_q_fid, _ = load_publish_queue(drive, rev_id)
+    existing_q_items, pruned_slugs = prune_deleted_queue_entries(drive, existing_q_items)
+    if pruned_slugs:
+        save_publish_queue(drive, rev_id, existing_q_items, existing_file_id=existing_q_fid)
     already_queued_slugs = {
         str(it.get("slug") or "")
         for it in existing_q_items

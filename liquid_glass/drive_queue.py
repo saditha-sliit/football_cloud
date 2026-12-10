@@ -175,6 +175,40 @@ def save_publish_queue(drive, folder_id: str, items: List[Dict[str, Any]], exist
     }
 
 
+def is_drive_file_alive(drive, file_id: str) -> bool:
+    """Return True if a Drive file exists and has not been trashed/deleted by the owner."""
+    fid = str(file_id or "").strip()
+    if not fid:
+        return False
+    try:
+        meta = drive.files().get(fileId=fid, fields="id, trashed").execute()
+        return not bool(meta.get("trashed", False))
+    except Exception:
+        return False
+
+
+def prune_deleted_queue_entries(
+    drive,
+    items: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Mark any review/approved/pending queue item whose Drive MP4 was deleted as 'deleted_by_owner'."""
+    pruned: List[str] = []
+    for item in items:
+        st = str(item.get("status") or "").strip().lower()
+        if st not in ("review", "approved", "pending"):
+            continue
+        vid_id = str(item.get("drive_video_id") or "").strip()
+        if not vid_id:
+            continue
+        if not is_drive_file_alive(drive, vid_id):
+            slug = str(item.get("slug") or vid_id)
+            item["status"] = "deleted_by_owner"
+            item["qa_note"] = "Preview MP4 removed from Drive by owner"
+            pruned.append(slug)
+            print(f"[drive_queue] Pruned deleted Drive preview from queue: {slug}")
+    return items, pruned
+
+
 def download_drive_file(drive, file_id: str, dest_path: Path) -> Path:
     """Download a binary file from Drive to dest_path."""
     from googleapiclient.http import MediaIoBaseDownload

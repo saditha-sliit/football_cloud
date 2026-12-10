@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Set
 import unicodedata
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageEnhance, ImageFilter
 import requests
 
 WIKIMEDIA_USER_AGENT = (
@@ -75,7 +75,7 @@ HARD_REJECT_TOKENS = (
     "museum", "museo", "ticket", "turnstile", "metro", "station", "parking", "sign",
     "palco", "esquina", "corridor", "stairs", "escalera", "store", "shop", "tienda",
     "mural", "graffiti", "cartoon", "drawing", "illustration", "caricature", "signature",
-    "autograph", "jersey", "kit ", "shirt ", "t-shirt",
+    "autograph", "jersey", "kit ", "shirt ", "t-shirt", "maillot", "camiseta", "trikot", "maglia", "uniform", "apparel",
     "concert", "rammstein", "coldplay", "taylor swift", "beyonce", "adele", "celine", "dion", "microphone", "tour", "performance", "festival", "singer", "band", "stage", "music",
     "mosque", "masjid", "minaret", "church", "cathedral", "temple", "grave", "cemetery",
     "nfl", "american football", "touchdown", "yard line", "dolphins", "commanders", "falcons",
@@ -91,6 +91,15 @@ BG_PLAYER_AND_NON_STADIUM_REJECTS = (
     "walking", "arrival", "arriving", "fans outside", "crowd outside", "outside ", "street",
     "road", "avenue", "bridge", "aerial", "satellite", "from space", "skyline", "daytime",
     "empty track", "athletic", "running track",
+    "geograph.org.uk", "geograph", "club level", "east stand club", "west stand club",
+    "lounge", "hospitality", "concourse", "hallway", "lecture", "lesson", "classroom",
+    "auditorium", "conference", "room", "office", "bar ", "restaurant", "cafe", "pub",
+    "hotel", "lobby", "reception", "entrance", "exit", "car park", "bus", "train", "subway",
+    "vintage", "historic", "historical", "archive", "archival", "old ", "sepia", "postcard",
+    "engraving", "sketch", "monochrome", "black and white", "holloway", "highbury",
+    "alley", "sidewalk", "pavement", "footpath", "plaza", "banqueting", "suite", "window", "approach to", "fireworks", "drayton park",
+    "195", "196", "197", "198", "199", "2000", "2001", "2002", "2003", "2004", "2005",
+    "2006", "2007", "2008", "2009", "2010", "2011", "2012", "2013", "2014", "2015",
     "mbappe", "vinicius", "yamal", "haaland", "salah", "pedri", "saka", "messi", "ronaldo",
     "bellingham", "kane", "flick", "arteta", "guardiola", "ancelotti", "raphinha", "lewandowski",
     "musiala", "palmer", "foden", "rodri", "gavi", "modric", "valverde", "courtois",
@@ -123,6 +132,19 @@ KNOWN_PLAYER_CATEGORIES: Dict[str, str] = {
     "phil foden": "Phil Foden",
     "florian wirtz": "Florian Wirtz",
     "marcus rashford": "Marcus Rashford",
+    "declan rice": "Declan Rice",
+    "virgil van dijk": "Virgil van Dijk",
+    "william saliba": "William Saliba",
+    "martin odegaard": "Martin Ødegaard",
+    "trent alexander-arnold": "Trent Alexander-Arnold",
+    "alexis mac allister": "Alexis Mac Allister",
+    "dominik szoboszlai": "Dominik Szoboszlai",
+    "alisson becker": "Alisson Becker",
+    "bruno fernandes": "Bruno Fernandes",
+    "rodri": "Rodri (footballer, born 1996)",
+    "arne slot": "Arne Slot",
+    "mikel arteta": "Mikel Arteta",
+    "pep guardiola": "Pep Guardiola",
 }
 
 
@@ -230,15 +252,88 @@ def is_grayscale_image(image_path: str | Path) -> bool:
         return False
 
 
-def is_sharp_enough(image_path: str | Path, min_laplacian_var: float = 28.0) -> bool:
-    """Reject blurry, heavily compressed, or out-of-focus player crops using Laplacian variance."""
+MULTI_PERSON_TITLE_TOKENS = (
+    " and ", " & ", " vs ", " vs. ", " v ", "free-kick", "free kick", "corner",
+    "kick-off", "kickoff", "lineup", "starting xi", "squad", "huddle", "team photo",
+    "group", "two ", "three ", "celebrating with", "with ", "celebration",
+)
+
+
+def _is_multi_person_title(title: str) -> bool:
+    """Detect wide multi-player match/group filenames (e.g. 'Bradley, van Dijk and Wirtz')."""
+    tl = _norm_ascii(title)
+    if any(tok in tl for tok in MULTI_PERSON_TITLE_TOKENS):
+        return True
+    # Comma-separated multiple people (e.g. 'Conor Bradley,Virgil van Dijk')
+    if "," in title and re.search(r"[A-Za-z],\s*[A-Z]", title):
+        return True
+    return False
+
+
+def _is_solo_face_portrait(meta: EditorialPhotoMeta) -> bool:
+    """Return True when candidate is a crisp solo face/chest-up portrait rather than a wide match crowd."""
+    if meta.source == "wikipedia_lead":
+        return True
+    if _is_multi_person_title(meta.title):
+        return False
+    tl = _norm_ascii(meta.title)
+    if any(tok in tl for tok in ("cropped", "portrait", "closeup", "close-up", "face", "headshot")):
+        return True
+    aspect = meta.width / max(1.0, float(meta.height))
+    return 0.52 <= aspect <= 1.12
+
+
+def is_modern_vivid_background(image_path: str | Path) -> bool:
+    """Reject old/vintage, sepia, washed-out, pitch-black, or blurry stadium backgrounds."""
+    try:
+        im = Image.open(image_path).convert("RGB")
+        w, h = im.size
+        if w < 720 or h < 450:
+            return False
+        small = im.copy()
+        small.thumbnail((240, 240), Image.Resampling.LANCZOS)
+        arr = np.asarray(small, dtype=np.float32)
+        # Reject monochrome / washed-out / sepia-like low saturation
+        rg = float(np.mean(np.abs(arr[:, :, 0] - arr[:, :, 1])))
+        gb = float(np.mean(np.abs(arr[:, :, 1] - arr[:, :, 2])))
+        if (rg + gb) < 11.0:
+            return False
+        hsv = np.asarray(small.convert("HSV"), dtype=np.float32)
+        mean_sat = float(np.mean(hsv[:, :, 1])) / 255.0
+        if mean_sat < 0.13:
+            return False
+        # Reject pitch-black muddy frames or overexposed whitewashed daytime glare
+        luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+        mean_luma = float(np.mean(luma))
+        if mean_luma < 20.0 or mean_luma > 225.0:
+            return False
+        return is_sharp_enough(image_path, min_laplacian_var=22.0, center_focus=False)
+    except Exception:
+        return True
+
+
+def is_sharp_enough(
+    image_path: str | Path,
+    min_laplacian_var: float = 55.0,
+    center_focus: bool = True,
+) -> bool:
+    """Reject blurry, heavily compressed, or out-of-focus crops using Laplacian variance.
+    When center_focus=True (portraits), measures the upper-center 70% face region so sharp
+    background grass/crowd noise in the corners cannot fool the blur detector.
+    """
     try:
         im = Image.open(image_path).convert("L")
         im.thumbnail((420, 420), Image.Resampling.LANCZOS)
         arr = np.asarray(im, dtype=np.float32)
-        if arr.shape[0] < 80 or arr.shape[1] < 80:
+        h, w = arr.shape[:2]
+        if h < 80 or w < 80:
             return False
-        # Discrete 3x3 Laplacian variance
+        if center_focus:
+            x0, x1 = int(w * 0.15), int(w * 0.85)
+            y0, y1 = int(h * 0.05), int(h * 0.75)
+            roi = arr[y0:y1, x0:x1]
+            if roi.shape[0] >= 40 and roi.shape[1] >= 40:
+                arr = roi
         lap = (
             -4.0 * arr[1:-1, 1:-1]
             + arr[:-2, 1:-1]
@@ -251,8 +346,16 @@ def is_sharp_enough(image_path: str | Path, min_laplacian_var: float = 28.0) -> 
         return True
 
 
-def is_valid_cutout(png_path: str | Path, min_w: int = 180, min_h: int = 240) -> bool:
-    """Alpha-density & geometry QA gate to reject empty, tiny, plaque-shaped, or ghostly cutouts."""
+def is_valid_cutout(
+    png_path: str | Path,
+    min_w: int = 200,
+    min_h: int = 260,
+    min_fg_laplacian: float = 42.0,
+    min_upper_luma: float = 42.0,
+) -> bool:
+    """Alpha-density, geometry, brightness/clarity, and foreground sharpness QA gate.
+    Rejects empty, tiny, plaque-shaped, ghostly, pitch-black/silhouetted, or blurry cutouts.
+    """
     try:
         im = Image.open(png_path).convert("RGBA")
         w, h = im.size
@@ -260,13 +363,50 @@ def is_valid_cutout(png_path: str | Path, min_w: int = 180, min_h: int = 240) ->
             return False
         arr = np.asarray(im)
         alpha = arr[:, :, 3]
-        opaque_ratio = float(np.mean(alpha > 128))
-        if opaque_ratio < 0.10 or opaque_ratio > 0.96:
+        opaque_mask = alpha > 140
+        opaque_ratio = float(np.mean(opaque_mask))
+        if opaque_ratio < 0.12 or opaque_ratio > 0.95:
             return False
-        # Reject horizontal strips/plaques (aspect > 1.55) or ultra-thin slivers (< 0.25)
+        # Reject horizontal strips/plaques (aspect > 1.45) or ultra-thin slivers (< 0.28)
         aspect = w / max(1.0, float(h))
-        if aspect < 0.25 or aspect > 1.55:
+        if aspect < 0.28 or aspect > 1.45:
             return False
+
+        # Brightness / exposure QA on opaque foreground pixels (especially upper 55% face/head zone)
+        rgb = arr[:, :, :3].astype(np.float32)
+        luma = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+        fg_luma = luma[opaque_mask]
+        if fg_luma.size < 400:
+            return False
+        dark_ratio = float(np.mean(fg_luma < 32.0))
+        if dark_ratio > 0.65:
+            return False
+
+        upper_h = max(1, int(h * 0.55))
+        upper_mask = opaque_mask[:upper_h, :]
+        if np.sum(upper_mask) >= 150:
+            upper_mean = float(np.mean(luma[:upper_h, :][upper_mask]))
+            if upper_mean < min_upper_luma:
+                return False
+
+        # Post-matting foreground sharpness QA (resize to <=420px and measure Laplacian inside opaque region)
+        gray_small = im.convert("L")
+        gray_small.thumbnail((420, 420), Image.Resampling.LANCZOS)
+        a_small = im.split()[3]
+        a_small.thumbnail((420, 420), Image.Resampling.LANCZOS)
+        g_arr = np.asarray(gray_small, dtype=np.float32)
+        a_arr = np.asarray(a_small) > 180
+        if g_arr.shape[0] >= 40 and g_arr.shape[1] >= 40:
+            lap = (
+                -4.0 * g_arr[1:-1, 1:-1]
+                + g_arr[:-2, 1:-1]
+                + g_arr[2:, 1:-1]
+                + g_arr[1:-1, :-2]
+                + g_arr[1:-1, 2:]
+            )
+            inner_mask = a_arr[1:-1, 1:-1]
+            if np.sum(inner_mask) >= 200 and float(np.var(lap[inner_mask])) < min_fg_laplacian:
+                return False
         return True
     except Exception:
         return False
@@ -760,6 +900,8 @@ def _rank_wikimedia_pages(
 
         dt_orig = _strip_html(ext.get("DateTimeOriginal", {}).get("value", ""))
         yr = _extract_year(dt_orig, title_raw, desc, str(ii.get("timestamp", "")))
+        if is_background and 0 < yr < 2016:
+            continue
 
         meta = EditorialPhotoMeta(
             title=title_raw,
@@ -847,7 +989,9 @@ def _rank_wikimedia_pages(
             if any(tok in title_l for tok in face_portrait_tokens):
                 score += 10.0
             if any(tok in title_l for tok in old_group_tokens):
-                score -= 18.0
+                score -= 22.0
+            if _is_multi_person_title(m.title):
+                score -= 36.0
 
         if kit_context == "club":
             if any(tok in title_l for tok in club_tokens):
@@ -1097,11 +1241,21 @@ def search_recent_character_candidates(
         tl = _norm_ascii(m.title)
         is_intl = any(tok in tl for tok in _intl_check)
         is_club = any(tok in tl for tok in _club_check)
+        not_multi = 0 if _is_multi_person_title(m.title) else 1
+        solo_face = 1 if _is_solo_face_portrait(m) else 0
+        is_wiki_lead = 1 if m.source == "wikipedia_lead" else 0
         recency_tier = 2 if m.photo_year >= 2025 else (1 if m.photo_year == 2024 else 0)
         if kit_context == "club":
-            # Tier: (1=not intl, 1=explicit club match, recency_tier, photo_year)
-            return (0 if is_intl else 1, 1 if is_club else 0, recency_tier, m.photo_year)
-        return (recency_tier, m.photo_year, 1 if is_intl else 0, 0)
+            # Prioritize sharp solo face portraits (never 3-player wide shots), then club kit + recency
+            return (
+                not_multi,
+                solo_face,
+                0 if is_intl else 1,
+                1 if (is_club or is_wiki_lead) else 0,
+                recency_tier,
+                m.photo_year,
+            )
+        return (not_multi, solo_face, recency_tier, m.photo_year, 1 if is_intl else 0, is_wiki_lead)
 
     combined.sort(key=_final_tier_key, reverse=True)
     return combined
@@ -1179,12 +1333,36 @@ def _run_rembg_model(img: Image.Image, model_name: str) -> Image.Image:
 
 
 def _sharpen_cutout_rgba(cutout: Image.Image) -> Image.Image:
-    """Apply crisp UnsharpMask to RGB channels while preserving the clean alpha matte."""
+    """Polish matted player cutout: strip noisy alpha fringe, auto-lift dim/shadowed faces,
+    boost micro-contrast, and apply crisp UnsharpMask so portraits pop cleanly against dark glass.
+    """
     rgba = cutout.convert("RGBA")
-    r, g, b, a = rgba.split()
-    rgb_sharp = Image.merge("RGB", (r, g, b)).filter(ImageFilter.UnsharpMask(radius=1.4, percent=135, threshold=3))
+    arr = np.asarray(rgba, dtype=np.uint8).copy()
+    alpha = arr[:, :, 3]
+    # Clean semi-transparent halo noise so CSS drop-shadow never creates a dark cloud
+    alpha[alpha < 24] = 0
+    arr[:, :, 3] = alpha
+
+    opaque = alpha > 160
+    if np.sum(opaque) > 200:
+        rgb_f = arr[:, :, :3].astype(np.float32)
+        luma = 0.299 * rgb_f[:, :, 0] + 0.587 * rgb_f[:, :, 1] + 0.114 * rgb_f[:, :, 2]
+        fg_mean = float(np.mean(luma[opaque]))
+        if 25.0 <= fg_mean < 118.0:
+            # Smooth gamma lift to brighten dim/backlit player faces naturally without clipping highlights
+            gamma = float(np.clip(np.log(126.0 / 255.0) / np.log(fg_mean / 255.0), 0.62, 0.96))
+            lut = np.clip((np.linspace(0.0, 1.0, 256) ** gamma) * 255.0, 0, 255).astype(np.uint8)
+            arr[:, :, 0] = lut[arr[:, :, 0]]
+            arr[:, :, 1] = lut[arr[:, :, 1]]
+            arr[:, :, 2] = lut[arr[:, :, 2]]
+
+    rgb_img = Image.fromarray(arr[:, :, :3], mode="RGB")
+    rgb_img = ImageEnhance.Contrast(rgb_img).enhance(1.08)
+    rgb_img = ImageEnhance.Color(rgb_img).enhance(1.06)
+    rgb_sharp = rgb_img.filter(ImageFilter.UnsharpMask(radius=1.5, percent=155, threshold=2))
     sr, sg, sb = rgb_sharp.split()
-    return Image.merge("RGBA", (sr, sg, sb, a))
+    a_img = Image.fromarray(arr[:, :, 3], mode="L")
+    return Image.merge("RGBA", (sr, sg, sb, a_img))
 
 
 def _feathered_oval_fallback(in_image: str | Path, out: Path) -> Path:
@@ -1231,7 +1409,8 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_se
     img = Image.open(in_image).convert("RGBA")
     img.thumbnail((960, 1080), Image.Resampling.LANCZOS)
 
-    for model_name, t_limit in (("isnet-general-use", timeout_sec), ("u2net", 35)):
+    isnet_timeout = max(timeout_sec, 95) if "isnet-general-use" not in _REMBG_SESSIONS else timeout_sec
+    for model_name, t_limit in (("isnet-general-use", isnet_timeout), ("u2net", 50)):
         t0 = time.monotonic()
         pool = ThreadPoolExecutor(max_workers=1)
         try:

@@ -29,6 +29,7 @@ from .drive_queue import (
     ensure_review_folder,
     get_drive_service,
     load_publish_queue,
+    prune_deleted_queue_entries,
     save_publish_queue,
 )
 from .engagement_engine import (
@@ -161,6 +162,11 @@ def run_publish_queue(
     drive = get_drive_service()
     review_folder_id = ensure_review_folder(drive, hub_id, REVIEW_FOLDER_NAME)
     items, queue_fid, queue_link = load_publish_queue(drive, review_folder_id)
+    items, pruned_slugs = prune_deleted_queue_entries(drive, items)
+    if pruned_slugs and not dry_run:
+        saved_p = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
+        queue_fid = saved_p["id"]
+        queue_link = saved_p["webViewLink"]
 
     youtube = None if dry_run else _get_youtube_service()
 
