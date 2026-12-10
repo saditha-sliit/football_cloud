@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 import os
+import shutil
 from pathlib import Path
 import re
 import subprocess
@@ -533,23 +534,38 @@ def generate_multiplatform_covers(
         os.symlink(src_assets.resolve(), thumb_assets)
 
     out_png = odir / f"{slug}_thumb_cover.png"
+    if out_png.is_dir():
+        shutil.rmtree(out_png, ignore_errors=True)
     rendered = False
 
     if use_hyperframes:
+        snap_dir = bdir / "_hf_thumb_snap"
+        if snap_dir.exists():
+            shutil.rmtree(snap_dir, ignore_errors=True)
+        snap_dir.mkdir(parents=True, exist_ok=True)
         try:
             cmd = [
                 "npx", "hyperframes", "snapshot",
                 str(thumb_html.parent),
                 "--at", "0",
-                "-o", str(out_png),
+                "-o", str(snap_dir),
             ]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-            if proc.returncode == 0 and out_png.exists() and out_png.stat().st_size > 10_000:
-                rendered = True
+            if proc.returncode == 0:
+                pngs = sorted(
+                    [p for p in snap_dir.rglob("*.png") if p.is_file() and p.stat().st_size > 10_000],
+                    key=lambda p: p.stat().st_size,
+                    reverse=True,
+                )
+                if pngs:
+                    shutil.copy2(pngs[0], out_png)
+                    rendered = True
         except Exception:
             rendered = False
 
     if not rendered:
+        if out_png.is_dir():
+            shutil.rmtree(out_png, ignore_errors=True)
         _render_cover_pillow_fallback(manifest, bdir, out_png)
 
     _enforce_png_budget(out_png)
