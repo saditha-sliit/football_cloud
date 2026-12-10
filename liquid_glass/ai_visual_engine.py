@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 import urllib.error
 import urllib.parse
@@ -513,6 +514,11 @@ def _normalize_video_to_9x16(
 
 
 _YT_DLP_CMD_CACHE: Optional[list[str]] = None
+_COOKIELESS_INFRA_INIT = False
+_ACTIVE_YT_PROXY = ""
+_ACTIVE_POT_URL = ""
+_WARP_ROTATIONS = 0
+_COOKIES_POISONED = False
 
 
 def _get_yt_dlp_version(cmd: list[str]) -> str:
@@ -535,43 +541,45 @@ def _is_modern_yt_dlp_version(ver: str) -> bool:
 
 
 def _resolve_yt_dlp_cmd() -> Optional[list[str]]:
-    """Resolve a modern (2026+) yt-dlp command reliably on GitHub Actions / Linux runners.
-
-    Never trusts stale Ubuntu apt/system binaries that crash with `new_player_ytcfg`.
-    """
+    """Resolve a modern (2026+) Python yt-dlp module so pip plugins (bgutil-ytdlp-pot-provider) load cleanly."""
     global _YT_DLP_CMD_CACHE
     if _YT_DLP_CMD_CACHE is not None:
         return _YT_DLP_CMD_CACHE
 
-    # 1. Check cached fresh standalone binary first
+    # 1. Prefer Python module (`python -m yt_dlp`) so bgutil-ytdlp-pot-provider plugin is discovered
+    if importlib.util.find_spec("yt_dlp") is not None:
+        ver = _get_yt_dlp_version([sys.executable, "-m", "yt_dlp"])
+        if _is_modern_yt_dlp_version(ver):
+            print(f"[ai_visual_engine] Using Python yt-dlp {ver}", flush=True)
+            _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
+            return _YT_DLP_CMD_CACHE
+
+    # 2. Upgrade/install Python yt-dlp + bgutil-ytdlp-pot-provider plugin
+    try:
+        print("[ai_visual_engine] Installing/upgrading yt-dlp + bgutil-ytdlp-pot-provider via pip...", flush=True)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-cache-dir", "-q", "-U", "--pre", "yt-dlp", "bgutil-ytdlp-pot-provider"],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if proc.returncode == 0 and importlib.util.find_spec("yt_dlp") is not None:
+            ver = _get_yt_dlp_version([sys.executable, "-m", "yt_dlp"])
+            if ver:
+                print(f"[ai_visual_engine] Python yt-dlp {ver} + bgutil plugin ready.", flush=True)
+                _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
+                return _YT_DLP_CMD_CACHE
+    except Exception as exc:
+        print(f"[ai_visual_engine] pip yt-dlp install note: {exc}", flush=True)
+
+    # 3. Fallback: standalone Linux binary
     tmp_bin = Path("/tmp/yt-dlp_latest")
     if tmp_bin.exists() and tmp_bin.stat().st_size > 1_000_000:
         ver = _get_yt_dlp_version([str(tmp_bin)])
         if _is_modern_yt_dlp_version(ver):
-            print(f"[ai_visual_engine] Using cached yt-dlp {ver} ({tmp_bin})", flush=True)
             _YT_DLP_CMD_CACHE = [str(tmp_bin)]
             return _YT_DLP_CMD_CACHE
-
-    # 2. Check existing python module or PATH binary ONLY if modern (2026.06+)
-    candidates: list[list[str]] = []
-    if importlib.util.find_spec("yt_dlp") is not None:
-        candidates.append([sys.executable, "-m", "yt_dlp"])
-    which_bin = shutil.which("yt-dlp")
-    if which_bin:
-        candidates.append([which_bin])
-
-    for cand in candidates:
-        ver = _get_yt_dlp_version(cand)
-        if _is_modern_yt_dlp_version(ver):
-            print(f"[ai_visual_engine] Using yt-dlp {ver} ({' '.join(cand)})", flush=True)
-            _YT_DLP_CMD_CACHE = cand
-            return _YT_DLP_CMD_CACHE
-        elif ver:
-            print(f"[ai_visual_engine] Ignoring outdated yt-dlp {ver} ({' '.join(cand)})", flush=True)
-
-    # 3. Download official latest standalone Linux binary (fast, zero pip conflicts)
     try:
-        print("[ai_visual_engine] Downloading latest yt-dlp standalone binary...", flush=True)
         req = urllib.request.Request(
             "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
             headers={"User-Agent": "LotusXI-V33/1.0"},
@@ -581,30 +589,123 @@ def _resolve_yt_dlp_cmd() -> Optional[list[str]]:
         os.chmod(tmp_bin, 0o755)
         ver = _get_yt_dlp_version([str(tmp_bin)])
         if tmp_bin.exists() and tmp_bin.stat().st_size > 1_000_000 and ver:
-            print(f"[ai_visual_engine] Latest standalone yt-dlp {ver} ready.", flush=True)
             _YT_DLP_CMD_CACHE = [str(tmp_bin)]
             return _YT_DLP_CMD_CACHE
-    except Exception as exc:
-        print(f"[ai_visual_engine] Standalone yt-dlp download failed: {exc}", flush=True)
+    except Exception:
+        pass
 
-    # 4. Fallback: pip install --upgrade --pre yt-dlp
+    which_bin = shutil.which("yt-dlp")
+    return [which_bin] if which_bin else None
+
+
+def _ensure_cookieless_yt_infra() -> Tuple[str, str]:
+    """V9.9.3 Zero-Cookie YouTube Download Infra (Docker bgutil PO Token + Cloudflare WARP SOCKS5).
+
+    1. Ensures `bgutil-ytdlp-pot-provider` plugin + Docker PO Token server on `127.0.0.1:4416`.
+    2. Uses `YT_PROXY_URL` / `YT_DLP_PROXY` if set, otherwise starts free Cloudflare WARP SOCKS5
+       container (`ghcr.io/mon-ius/docker-warp-socks` on `127.0.0.1:9091`, zero NET_ADMIN/root needed).
+    Runs once per GitHub Actions job — gracefully no-ops if Docker is unavailable.
+    """
+    global _COOKIELESS_INFRA_INIT, _ACTIVE_YT_PROXY, _ACTIVE_POT_URL
+    if _COOKIELESS_INFRA_INIT:
+        return _ACTIVE_YT_PROXY, _ACTIVE_POT_URL
+    _COOKIELESS_INFRA_INIT = True
+
+    env_proxy = (os.environ.get("YT_PROXY_URL") or os.environ.get("YT_DLP_PROXY") or "").strip()
+    if env_proxy:
+        _ACTIVE_YT_PROXY = env_proxy
+        print("[ai_visual_engine] [Proxy] Using configured proxy from env.", flush=True)
+
+    has_docker = bool(shutil.which("docker"))
+
+    # A) Ensure bgutil-ytdlp-pot-provider plugin + Docker HTTP PO Token server on 127.0.0.1:4416
     try:
-        print("[ai_visual_engine] Upgrading yt-dlp via pip...", flush=True)
-        proc = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "-U", "--pre", "yt-dlp"],
-            capture_output=True,
-            text=True,
-            timeout=90,
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--quiet", "bgutil-ytdlp-pot-provider"],
+            capture_output=True, text=True, timeout=60, check=False,
         )
-        if proc.returncode == 0 and importlib.util.find_spec("yt_dlp") is not None:
-            ver = _get_yt_dlp_version([sys.executable, "-m", "yt_dlp"])
-            print(f"[ai_visual_engine] Upgraded pip yt-dlp {ver} ready.", flush=True)
-            _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
-            return _YT_DLP_CMD_CACHE
-    except Exception as exc:
-        print(f"[ai_visual_engine] pip upgrade yt-dlp failed: {exc}", flush=True)
+    except Exception:
+        pass
+    if has_docker:
+        try:
+            chk_pot = subprocess.run(["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:4416/ping"], capture_output=True, text=True, check=False)
+            if chk_pot.returncode != 0:
+                subprocess.run(["docker", "rm", "-f", "bgutil-provider"], capture_output=True, check=False)
+                subprocess.run(
+                    ["docker", "run", "--name", "bgutil-provider", "-d", "--init", "-p", "127.0.0.1:4416:4416", "brainicism/bgutil-ytdlp-pot-provider"],
+                    capture_output=True, text=True, timeout=90, check=False,
+                )
+                for _ in range(12):
+                    time.sleep(1.5)
+                    r_p = subprocess.run(["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:4416/ping"], capture_output=True, text=True, check=False)
+                    if r_p.returncode == 0:
+                        break
+            r_p2 = subprocess.run(["curl", "-fsS", "--max-time", "2", "http://127.0.0.1:4416/ping"], capture_output=True, text=True, check=False)
+            if r_p2.returncode == 0:
+                _ACTIVE_POT_URL = "http://127.0.0.1:4416"
+                os.environ["YT_DLP_POT_PROVIDER_URL"] = _ACTIVE_POT_URL
+                print("[ai_visual_engine] [PO Token] bgutil-ytdlp-pot-provider READY at http://127.0.0.1:4416", flush=True)
+        except Exception as exc:
+            print(f"[ai_visual_engine] [PO Token Note] {exc}", flush=True)
 
-    return candidates[0] if candidates else None
+    # B) Launch free Cloudflare WARP SOCKS5 proxy container if no custom proxy is set
+    if (not _ACTIVE_YT_PROXY) and has_docker:
+        try:
+            chk_w = subprocess.run(
+                ["curl", "-x", "socks5h://127.0.0.1:9091", "-fsSL", "--max-time", "4", "https://www.cloudflare.com/cdn-cgi/trace"],
+                capture_output=True, text=True, check=False,
+            )
+            if "warp=on" not in (chk_w.stdout or ""):
+                subprocess.run(["docker", "rm", "-f", "warp-socks"], capture_output=True, check=False)
+                subprocess.run(
+                    ["docker", "run", "-d", "--name", "warp-socks", "-p", "127.0.0.1:9091:9091", "ghcr.io/mon-ius/docker-warp-socks"],
+                    capture_output=True, text=True, timeout=90, check=False,
+                )
+                for _ in range(15):
+                    time.sleep(2.0)
+                    r_w = subprocess.run(
+                        ["curl", "-x", "socks5h://127.0.0.1:9091", "-fsSL", "--max-time", "4", "https://www.cloudflare.com/cdn-cgi/trace"],
+                        capture_output=True, text=True, check=False,
+                    )
+                    if "warp=on" in (r_w.stdout or ""):
+                        _ACTIVE_YT_PROXY = "socks5h://127.0.0.1:9091"
+                        print("[ai_visual_engine] [Cloudflare WARP] SOCKS5 proxy READY (warp=on) at socks5h://127.0.0.1:9091", flush=True)
+                        break
+            else:
+                _ACTIVE_YT_PROXY = "socks5h://127.0.0.1:9091"
+                print("[ai_visual_engine] [Cloudflare WARP] Reusing active SOCKS5 proxy at socks5h://127.0.0.1:9091", flush=True)
+        except Exception as exc:
+            print(f"[ai_visual_engine] [WARP Note] {exc}", flush=True)
+
+    return _ACTIVE_YT_PROXY, _ACTIVE_POT_URL
+
+
+def _rotate_warp_ip() -> bool:
+    """Auto-Heal: Restart warp-socks Docker container to draw a fresh Cloudflare exit IP on bot-check."""
+    global _WARP_ROTATIONS, _ACTIVE_YT_PROXY
+    if _WARP_ROTATIONS >= 2 or not shutil.which("docker"):
+        return False
+    _WARP_ROTATIONS += 1
+    print(f"[ai_visual_engine] [WARP Rotate #{_WARP_ROTATIONS}] Bot-check detected — cycling warp-socks for a fresh IP...", flush=True)
+    try:
+        subprocess.run(["docker", "rm", "-f", "warp-socks"], capture_output=True, check=False)
+        subprocess.run(
+            ["docker", "run", "-d", "--name", "warp-socks", "-p", "127.0.0.1:9091:9091", "ghcr.io/mon-ius/docker-warp-socks"],
+            capture_output=True, text=True, timeout=90, check=False,
+        )
+        for _ in range(14):
+            time.sleep(2.0)
+            r_w = subprocess.run(
+                ["curl", "-x", "socks5h://127.0.0.1:9091", "-fsSL", "--max-time", "4", "https://www.cloudflare.com/cdn-cgi/trace"],
+                capture_output=True, text=True, check=False,
+            )
+            if "warp=on" in (r_w.stdout or ""):
+                _ACTIVE_YT_PROXY = "socks5h://127.0.0.1:9091"
+                print(f"[ai_visual_engine] [WARP Rotate #{_WARP_ROTATIONS}] Fresh Cloudflare WARP IP READY (warp=on).", flush=True)
+                return True
+    except Exception as exc:
+        print(f"[ai_visual_engine] [WARP Rotate Note] {exc}", flush=True)
+    return False
 
 
 def _fmt_ytdlp_ts(sec: float) -> str:
@@ -663,6 +764,7 @@ def _search_youtube_bg_videos(query: str, max_results: int = 8) -> list[dict[str
     return out
 
 
+
 def _resolve_yt_cookies_file() -> Optional[str]:
     """Decode YT_COOKIES_B64 env var once to /tmp/v33_yt_cookies.txt if available."""
     b64 = os.environ.get("YT_COOKIES_B64", "").strip()
@@ -684,12 +786,13 @@ def _download_youtube_video_clip(
     end_sec: Optional[float] = None,
     clip_sec: float = 12.0,
 ) -> Tuple[bool, float]:
-    """Download an exact-timestamp MP4 segment via yt-dlp with cookies + client fallback.
+    """Cookieless-First HD YouTube clip downloader (Docker Cloudflare WARP + bgutil PO Token + cookie fallback).
 
     Returns `(success, remaining_seek_sec)` where `remaining_seek_sec` is `0.0`
     when `--download-sections` already trimmed to `start_sec`, or `start_sec`
     when full-clip fallback was used.
     """
+    global _COOKIES_POISONED
     yt_cmd = _resolve_yt_dlp_cmd()
     if not yt_cmd:
         print(f"[ai_visual_engine] yt-dlp unavailable for {url}", flush=True)
@@ -703,81 +806,93 @@ def _download_youtube_video_clip(
     )
     section_spec = f"*{_fmt_ytdlp_ts(dl_start)}-{_fmt_ytdlp_ts(dl_end)}"
 
+    proxy_url, pot_url = _ensure_cookieless_yt_infra()
     cookies_file = _resolve_yt_cookies_file()
-    client_profiles: list[Optional[str]] = [
-        None,  # Let latest yt-dlp choose its optimal 2026 default client chain
-        "youtube:player_client=android_vr",
-        "youtube:player_client=tv,web",
-        "youtube:player_client=web_safari",
-        "youtube:player_client=ios",
-    ]
-    last_err = ""
-    # Pass 1: exact --download-sections window (fast, low-bandwidth)
-    for profile in client_profiles:
-        raw_out.unlink(missing_ok=True)
-        cmd = [
-            *yt_cmd,
-            "--no-playlist",
-            "--no-warnings",
-        ]
-        if profile:
-            cmd.extend(["--extractor-args", profile])
-        if cookies_file:
-            cmd.extend(["--cookies", cookies_file])
-        cmd.extend([
-            "-f",
-            "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
-            "--download-sections",
-            section_spec,
-            "-o",
-            str(raw_out),
-            url,
-        ])
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
-            if proc.returncode == 0 and raw_out.exists() and raw_out.stat().st_size > 50_000:
-                return True, 0.0
-            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-            last_err = lines[-1][:160] if lines else ""
-        except Exception as exc:
-            last_err = str(exc)[:160]
-            continue
+    has_node = bool(shutil.which("node"))
 
-    # Pass 2: fallback without --download-sections (handles short clips / YouTube Shorts)
-    for profile in client_profiles[:2]:
+    proxy_args = ["--proxy", proxy_url] if proxy_url else []
+    pot_args = ["--extractor-args", f"youtubepot-bgutilhttp:base_url={pot_url}"] if pot_url else []
+    js_args = ["--js-runtimes", "node", "--remote-components", "ejs:github"] if has_node else []
+
+    # (uses_cookies, extra_flags, skip_download_sections)
+    yt_attempts: list[tuple[bool, list[str], bool]] = []
+    # 1. PRIMARY: Cookieless via Docker Cloudflare WARP (or YT_PROXY_URL) + Docker bgutil PO Token
+    if proxy_args:
+        yt_attempts.append((False, [*proxy_args, *js_args, *pot_args, "--extractor-args", "youtube:player_client=web,mweb,android_vr"], False))
+        yt_attempts.append((False, [*proxy_args, *js_args, *pot_args, "--extractor-args", "youtube:player_client=web,mweb,android_vr"], True))
+        yt_attempts.append((False, [*proxy_args, *js_args, *pot_args, "--extractor-args", "youtube:player_client=tv_downgraded,android_vr,ios"], True))
+    # 2. SECONDARY: Direct cookieless + Docker bgutil PO Token
+    yt_attempts.append((False, [*js_args, *pot_args, "--extractor-args", "youtube:player_client=android_vr,tv_downgraded,web"], False))
+    yt_attempts.append((False, [*js_args, *pot_args, "--extractor-args", "youtube:player_client=ios,mweb,web_embedded"], True))
+    # 3. FALLBACK: Cookies (auto-skipped for remaining clips if YouTube flags them as expired/bot)
+    if cookies_file and not _COOKIES_POISONED:
+        yt_attempts.append((True, [*proxy_args, *js_args, *pot_args, "--cookies", cookies_file], True))
+
+    fmt_spec = (
+        "bestvideo[height>=720][height<=1080][ext=mp4]/bestvideo[height<=1080][ext=mp4]"
+        "/best[height>=720][height<=1080]/best[height<=1080][ext=mp4]/best"
+    )
+
+    def _run_attempt(extra_flags: list[str], skip_sections: bool) -> Tuple[bool, str]:
         raw_out.unlink(missing_ok=True)
         cmd = [
             *yt_cmd,
             "--no-playlist",
             "--no-warnings",
-        ]
-        if profile:
-            cmd.extend(["--extractor-args", profile])
-        if cookies_file:
-            cmd.extend(["--cookies", cookies_file])
-        cmd.extend([
+            *extra_flags,
             "-f",
-            "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
-            "--max-filesize",
-            "60M",
-            "-o",
-            str(raw_out),
-            url,
-        ])
+            fmt_spec,
+            "--merge-output-format",
+            "mp4",
+        ]
+        if not skip_sections:
+            cmd.extend(["--download-sections", section_spec])
+        else:
+            cmd.extend(["--max-filesize", "80M"])
+        cmd.extend(["-o", str(raw_out), url])
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
             if proc.returncode == 0 and raw_out.exists() and raw_out.stat().st_size > 50_000:
-                return True, dl_start
-            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-            last_err = lines[-1][:160] if lines else ""
+                return True, ""
+            err_lines = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines() if "ERROR:" in ln]
+            if err_lines:
+                return False, err_lines[-1][:180]
+            all_lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+            return False, (all_lines[-1][:180] if all_lines else f"rc={proc.returncode}")
         except Exception as exc:
-            last_err = str(exc)[:160]
+            return False, str(exc)[:180]
+
+    last_err = ""
+    for uses_ck, extra_flags, skip_sections in yt_attempts:
+        if uses_ck and _COOKIES_POISONED:
             continue
+        ok, err = _run_attempt(extra_flags, skip_sections)
+        if ok:
+            return True, (dl_start if skip_sections else 0.0)
+        if err:
+            last_err = err
+            low_e = err.lower()
+            if uses_ck and ("sign in to confirm" in low_e or "cookies are no longer valid" in low_e or "bot" in low_e):
+                _COOKIES_POISONED = True
+                print(f"[ai_visual_engine] [YT-COOKIE EXPIRED] {err} — skipping cookies for remaining clips.", flush=True)
+
+    # Auto-Heal: If Cloudflare WARP exit IP hit bot-check, rotate warp-socks container and retry cookieless
+    if proxy_url == "socks5h://127.0.0.1:9091" and ("sign in to confirm" in last_err.lower() or "bot" in last_err.lower()):
+        if _rotate_warp_ip():
+            retry_flags = ["--proxy", "socks5h://127.0.0.1:9091", *js_args, *pot_args, "--extractor-args", "youtube:player_client=web,mweb,android_vr"]
+            ok, err = _run_attempt(retry_flags, True)
+            if ok:
+                return True, dl_start
+            if err:
+                last_err = err
 
     if last_err:
-        print(f"[ai_visual_engine] yt-dlp clip download failed for {url}: {last_err}", flush=True)
+        print(
+            f"[ai_visual_engine] yt-dlp clip download failed for {url} "
+            f"(warp={'ON' if proxy_url else 'OFF'}, pot={'ON' if pot_url else 'OFF'}, cookies={'ON' if (cookies_file and not _COOKIES_POISONED) else 'OFF'}): {last_err}",
+            flush=True,
+        )
     return False, 0.0
-
 
 def _fetch_pixabay_bg_videos(query: str, out_dir: Path, need: int) -> list[Path]:
     """Tier-3 fallback HD football stadium/match video fetcher via Pixabay Videos API."""

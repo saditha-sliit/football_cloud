@@ -1104,8 +1104,6 @@ def run_pipeline(
         "covers": cover_meta,
     }
 
-    if dry_run_compile_only:
-        return result
 
     # 8. HyperFrames Check -> Snapshot -> Contiguous Render -> Mux
     video_only = build_dir / f"{manifest.slug}_video_only.mp4"
