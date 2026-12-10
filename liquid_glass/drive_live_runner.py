@@ -119,6 +119,8 @@ def _sanitize_manifest_dict(raw_mf: Dict[str, Any]) -> Dict[str, Any]:
 def run_drive_live(
     preview_only: bool = False,
     max_items: int = 4,
+    private_only: bool = False,
+    **_extra_kwargs: Any,
 ) -> Dict[str, Any]:
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
     archive_id = os.environ.get("DAILY_VIDEOS_FOLDER_ID", "").strip()

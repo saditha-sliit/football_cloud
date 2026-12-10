@@ -255,7 +255,7 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
     warnings: List[str] = []
     p = manifest.payload if isinstance(manifest.payload, dict) else {}
     fmt = str(manifest.format_id or "").upper()
-    strict_agent = bool(p.get("strict_agent_assets", False))
+    strict_agent = bool(p.get("strict_agent_assets", True))
 
     # Dynamic Tactical Board validation (F1 & F3)
     if fmt in ("F1", "F3"):

@@ -622,7 +622,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     # 1. Multi-Character Main Cutout Array (hero_1.png .. hero_3.png + hero_cutout.png)
     cutout_rel = str(p.get("hero_cutout") or p.get("portrait_cutout") or "assets/hero_cutout.png")
     cutout_abs = project_dir / cutout_rel
-    hero_slots = [assets_dir / "hero_1.png", assets_dir / "hero_2.png", assets_dir / "hero_3.png"]
+    hero_slots = [assets_dir / f"hero_{i}.png" for i in range(1, 6)]
 
     subj_queries: list[str] = []
     for key in ("subject_queries", "hero_queries"):
@@ -641,7 +641,7 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
         if hp:
             subj_queries.append(f"{hp} {hc}".strip())
 
-    strict_agent = bool(p.get("strict_agent_assets", False))
+    strict_agent = bool(p.get("strict_agent_assets", True))
     prebuilt = _download_prebuilt_drive_assets(manifest, project_dir) if allow_network else {"heroes": [], "left": [], "right": [], "bg_jpegs": [], "cover": None}
     fetched_heroes: list[Path] = list(prebuilt["heroes"])
     if allow_network and not fetched_heroes and not strict_agent and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
@@ -661,11 +661,16 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     if fetched_heroes and not cutout_abs.exists():
         shutil.copy2(fetched_heroes[0], cutout_abs)
 
+    if allow_network and strict_agent and manifest.format_id != "F5" and len(fetched_heroes) < 2:
+        raise RuntimeError(
+            f"CP22_GENERATED_HERO_ARRAY_REQUIRED: {manifest.format_id} requires >=2 distinct agent-generated "
+            f"Nano Banana 3 hero images in prebuilt_hero_sequence (found {len(fetched_heroes)}). "
+            "Wikimedia/Wikipedia fallback and single-image duplication are permanently disabled."
+        )
     if not cutout_abs.exists():
-        if allow_network and (subj_queries or p.get("subject_image_url") or p.get("subject_wikimedia_file")):
+        if allow_network:
             raise RuntimeError(
-                "CP3_CP8_MISSING_HERO_CUTOUT: Zero valid hero cutouts fetched for subject_queries="
-                f"{subj_queries!r}; blocking render so an empty hero circle is never produced."
+                "CP22_GENERATED_HERO_ARRAY_REQUIRED: Missing generated hero_cutout; Wikimedia fallback is disabled."
             )
         from PIL import Image as _Image
 
@@ -704,6 +709,11 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
                 )
             if fetched_side and not s_abs.exists():
                 shutil.copy2(fetched_side[0], s_abs)
+            if allow_network and strict_agent and not fetched_side:
+                raise RuntimeError(
+                    f"CP22_F5_GENERATED_HERO_REQUIRED: F5 requires agent-generated Nano Banana 3 images in "
+                    f"prebuilt_{side}_drive_ids. Wikimedia fallback is permanently disabled."
+                )
             if not s_abs.exists():
                 from PIL import Image as _Image
 
