@@ -371,7 +371,14 @@ def run_publish_queue(
                 if privacy_override in ("private", "unlisted", "public")
                 else str(item.get("privacy_status") or "private")
             )
-            min_gap = 180 if is_long else 60
+            _req_gap = item.get("min_spacing_minutes")
+            if _req_gap is not None and str(_req_gap).strip() != "":
+                try:
+                    min_gap = max(5, int(_req_gap))
+                except Exception:
+                    min_gap = 180 if is_long else 60
+            else:
+                min_gap = 180 if is_long else 60
             publish_at = enforce_publish_spacing(items, str(item.get("publish_at") or "").strip(), min_gap_minutes=min_gap)
             notify_flag = enforce_notify_subscribers_cap(items, requested_notify=bool(item.get("notify_subscribers", False)))
 

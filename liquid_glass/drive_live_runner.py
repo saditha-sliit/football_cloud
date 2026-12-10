@@ -209,6 +209,12 @@ def run_drive_live(
                         it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
                         it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
                         it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
+                        _min_sp = raw_mf.get("min_spacing_minutes") or payload.get("min_spacing_minutes")
+                        if _min_sp is not None and str(_min_sp).strip() != "":
+                            try:
+                                it["min_spacing_minutes"] = max(5, int(_min_sp))
+                            except Exception:
+                                pass
                         if not preview_only:
                             it["status"] = "approved"
                 save_publish_queue(drive, rev_id, q_items, existing_file_id=q_fid)
