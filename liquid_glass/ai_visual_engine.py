@@ -1,4 +1,4 @@
-"""V33.1 AI Visual & Video-First Engine (Code Sync v17.12).
+"""V33.1 AI Visual & Video-First Engine (Code Sync v17.23).
 
 Provides:
 1. Nano Banana 3 (`gemini-nano-banana-3`) native 2K transparent PNG player cutouts
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -511,49 +512,116 @@ def _normalize_video_to_9x16(
     return poster_jpg.exists() and poster_jpg.stat().st_size > 10_000
 
 
-
 _YT_DLP_CMD_CACHE: Optional[list[str]] = None
 
 
-def _resolve_yt_dlp_cmd() -> list[str]:
-    """Resolve yt-dlp via Python module, system binary, or auto-pip-install."""
-    global _YT_DLP_CMD_CACHE
-    if _YT_DLP_CMD_CACHE:
-        return list(_YT_DLP_CMD_CACHE)
-    import importlib.util
-    if importlib.util.find_spec("yt_dlp") is not None:
-        _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
-        return list(_YT_DLP_CMD_CACHE)
-    bin_path = shutil.which("yt-dlp")
-    if bin_path:
-        _YT_DLP_CMD_CACHE = [bin_path]
-        return list(_YT_DLP_CMD_CACHE)
+def _get_yt_dlp_version(cmd: list[str]) -> str:
     try:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "yt-dlp"],
+        p = subprocess.run([*cmd, "--version"], capture_output=True, text=True, timeout=15)
+        if p.returncode == 0:
+            return (p.stdout or "").strip().splitlines()[0].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _is_modern_yt_dlp_version(ver: str) -> bool:
+    """Require 2026+ yt-dlp to avoid outdated YouTube extractor crashes (e.g., new_player_ytcfg)."""
+    m = re.match(r"^(\d{4})\.(\d{2})", ver or "")
+    if not m:
+        return False
+    yr, mo = int(m.group(1)), int(m.group(2))
+    return (yr > 2026) or (yr == 2026 and mo >= 6)
+
+
+def _resolve_yt_dlp_cmd() -> Optional[list[str]]:
+    """Resolve a modern (2026+) yt-dlp command reliably on GitHub Actions / Linux runners.
+
+    Never trusts stale Ubuntu apt/system binaries that crash with `new_player_ytcfg`.
+    """
+    global _YT_DLP_CMD_CACHE
+    if _YT_DLP_CMD_CACHE is not None:
+        return _YT_DLP_CMD_CACHE
+
+    # 1. Check cached fresh standalone binary first
+    tmp_bin = Path("/tmp/yt-dlp_latest")
+    if tmp_bin.exists() and tmp_bin.stat().st_size > 1_000_000:
+        ver = _get_yt_dlp_version([str(tmp_bin)])
+        if _is_modern_yt_dlp_version(ver):
+            print(f"[ai_visual_engine] Using cached yt-dlp {ver} ({tmp_bin})", flush=True)
+            _YT_DLP_CMD_CACHE = [str(tmp_bin)]
+            return _YT_DLP_CMD_CACHE
+
+    # 2. Check existing python module or PATH binary ONLY if modern (2026.06+)
+    candidates: list[list[str]] = []
+    if importlib.util.find_spec("yt_dlp") is not None:
+        candidates.append([sys.executable, "-m", "yt_dlp"])
+    which_bin = shutil.which("yt-dlp")
+    if which_bin:
+        candidates.append([which_bin])
+
+    for cand in candidates:
+        ver = _get_yt_dlp_version(cand)
+        if _is_modern_yt_dlp_version(ver):
+            print(f"[ai_visual_engine] Using yt-dlp {ver} ({' '.join(cand)})", flush=True)
+            _YT_DLP_CMD_CACHE = cand
+            return _YT_DLP_CMD_CACHE
+        elif ver:
+            print(f"[ai_visual_engine] Ignoring outdated yt-dlp {ver} ({' '.join(cand)})", flush=True)
+
+    # 3. Download official latest standalone Linux binary (fast, zero pip conflicts)
+    try:
+        print("[ai_visual_engine] Downloading latest yt-dlp standalone binary...", flush=True)
+        req = urllib.request.Request(
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+            headers={"User-Agent": "LotusXI-V33/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            tmp_bin.write_bytes(resp.read())
+        os.chmod(tmp_bin, 0o755)
+        ver = _get_yt_dlp_version([str(tmp_bin)])
+        if tmp_bin.exists() and tmp_bin.stat().st_size > 1_000_000 and ver:
+            print(f"[ai_visual_engine] Latest standalone yt-dlp {ver} ready.", flush=True)
+            _YT_DLP_CMD_CACHE = [str(tmp_bin)]
+            return _YT_DLP_CMD_CACHE
+    except Exception as exc:
+        print(f"[ai_visual_engine] Standalone yt-dlp download failed: {exc}", flush=True)
+
+    # 4. Fallback: pip install --upgrade --pre yt-dlp
+    try:
+        print("[ai_visual_engine] Upgrading yt-dlp via pip...", flush=True)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "-U", "--pre", "yt-dlp"],
             capture_output=True,
             text=True,
             timeout=90,
         )
-        if importlib.util.find_spec("yt_dlp") is not None:
+        if proc.returncode == 0 and importlib.util.find_spec("yt_dlp") is not None:
+            ver = _get_yt_dlp_version([sys.executable, "-m", "yt_dlp"])
+            print(f"[ai_visual_engine] Upgraded pip yt-dlp {ver} ready.", flush=True)
             _YT_DLP_CMD_CACHE = [sys.executable, "-m", "yt_dlp"]
-            return list(_YT_DLP_CMD_CACHE)
-    except Exception:
-        pass
-    return [sys.executable, "-m", "yt_dlp"]
+            return _YT_DLP_CMD_CACHE
+    except Exception as exc:
+        print(f"[ai_visual_engine] pip upgrade yt-dlp failed: {exc}", flush=True)
+
+    return candidates[0] if candidates else None
 
 
-def _fmt_hhmmss(sec: float) -> str:
-    s = max(0, int(round(sec)))
-    h, rem = divmod(s, 3600)
-    m, sec_i = divmod(rem, 60)
-    return f"{h:02d}:{m:02d}:{sec_i:02d}"
+def _fmt_ytdlp_ts(sec: float) -> str:
+    s = max(0.0, float(sec))
+    hh = int(s // 3600)
+    mm = int((s % 3600) // 60)
+    ss = s % 60
+    return f"{hh:02d}:{mm:02d}:{ss:05.2f}" if ss % 1 else f"{hh:02d}:{mm:02d}:{int(ss):02d}"
 
 
 def _search_youtube_bg_videos(query: str, max_results: int = 8) -> list[dict[str, Any]]:
     """Search YouTube via yt-dlp flat metadata and return safe fan-cam/match candidates."""
+    yt_cmd = _resolve_yt_dlp_cmd()
+    if not yt_cmd:
+        return []
     cmd = [
-        *_resolve_yt_dlp_cmd(),
+        *yt_cmd,
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",
@@ -609,52 +677,106 @@ def _resolve_yt_cookies_file() -> Optional[str]:
         return None
 
 
-def _download_youtube_video_clip(url: str, raw_out: Path, start_sec: float = 3.0, end_sec: float = 22.0) -> bool:
-    """Download a short low-bandwidth MP4 segment using yt-dlp with cookies + client fallback."""
+def _download_youtube_video_clip(
+    url: str,
+    raw_out: Path,
+    start_sec: float = 0.0,
+    end_sec: Optional[float] = None,
+    clip_sec: float = 12.0,
+) -> Tuple[bool, float]:
+    """Download an exact-timestamp MP4 segment via yt-dlp with cookies + client fallback.
+
+    Returns `(success, remaining_seek_sec)` where `remaining_seek_sec` is `0.0`
+    when `--download-sections` already trimmed to `start_sec`, or `start_sec`
+    when full-clip fallback was used.
+    """
+    yt_cmd = _resolve_yt_dlp_cmd()
+    if not yt_cmd:
+        print(f"[ai_visual_engine] yt-dlp unavailable for {url}", flush=True)
+        return False, 0.0
+
+    dl_start = max(0.0, float(start_sec))
+    dl_end = (
+        float(end_sec) + 2.0
+        if (end_sec is not None and float(end_sec) > dl_start)
+        else (dl_start + max(float(clip_sec), 10.0) + 4.0)
+    )
+    section_spec = f"*{_fmt_ytdlp_ts(dl_start)}-{_fmt_ytdlp_ts(dl_end)}"
+
     cookies_file = _resolve_yt_cookies_file()
-    client_profiles = [
-        "youtube:player_client=android,web",
-        "youtube:player_client=tv_embedded,web",
-        "youtube:player_client=ios,web",
-        "youtube:player_client=mweb,web",
-        "youtube:player_client=web",
+    client_profiles: list[Optional[str]] = [
+        None,  # Let latest yt-dlp choose its optimal 2026 default client chain
+        "youtube:player_client=android_vr",
+        "youtube:player_client=tv,web",
+        "youtube:player_client=web_safari",
+        "youtube:player_client=ios",
     ]
     last_err = ""
+    # Pass 1: exact --download-sections window (fast, low-bandwidth)
     for profile in client_profiles:
         raw_out.unlink(missing_ok=True)
-        sec_s = max(0.0, float(start_sec))
-        sec_e = max(sec_s + 10.0, float(end_sec))
-        section_arg = f"*{_fmt_hhmmss(sec_s)}-{_fmt_hhmmss(sec_e)}"
         cmd = [
-            *_resolve_yt_dlp_cmd(),
+            *yt_cmd,
             "--no-playlist",
             "--no-warnings",
-            "--extractor-args",
-            profile,
         ]
+        if profile:
+            cmd.extend(["--extractor-args", profile])
         if cookies_file:
             cmd.extend(["--cookies", cookies_file])
         cmd.extend([
             "-f",
             "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
             "--download-sections",
-            section_arg,
+            section_spec,
             "-o",
             str(raw_out),
             url,
         ])
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
             if proc.returncode == 0 and raw_out.exists() and raw_out.stat().st_size > 50_000:
-                return True
+                return True, 0.0
             lines = (proc.stderr or proc.stdout or "").strip().splitlines()
             last_err = lines[-1][:160] if lines else ""
         except Exception as exc:
             last_err = str(exc)[:160]
             continue
+
+    # Pass 2: fallback without --download-sections (handles short clips / YouTube Shorts)
+    for profile in client_profiles[:2]:
+        raw_out.unlink(missing_ok=True)
+        cmd = [
+            *yt_cmd,
+            "--no-playlist",
+            "--no-warnings",
+        ]
+        if profile:
+            cmd.extend(["--extractor-args", profile])
+        if cookies_file:
+            cmd.extend(["--cookies", cookies_file])
+        cmd.extend([
+            "-f",
+            "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best[height<=1080]",
+            "--max-filesize",
+            "60M",
+            "-o",
+            str(raw_out),
+            url,
+        ])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
+            if proc.returncode == 0 and raw_out.exists() and raw_out.stat().st_size > 50_000:
+                return True, dl_start
+            lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+            last_err = lines[-1][:160] if lines else ""
+        except Exception as exc:
+            last_err = str(exc)[:160]
+            continue
+
     if last_err:
         print(f"[ai_visual_engine] yt-dlp clip download failed for {url}: {last_err}", flush=True)
-    return False
+    return False, 0.0
 
 
 def _fetch_pixabay_bg_videos(query: str, out_dir: Path, need: int) -> list[Path]:
@@ -794,12 +916,18 @@ def fetch_match_background_videos(
             out_mp4 = assets_dir / f"bg_vid_{slot_idx}.mp4"
             out_jpg = assets_dir / f"bg_{slot_idx}.jpg"
             raw_mp4 = tmp_dir / f"agent_url_{u_idx}.mp4"
-            dl_start = max(0.0, v_start)
-            dl_end = dl_start + max(12.0, v_dur + 4.0)
-            if _download_youtube_video_clip(v_url, raw_mp4, start_sec=dl_start, end_sec=dl_end):
-                if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=0.0, clip_sec=v_dur):
+            v_end = (v_start + v_dur)
+            ok_dl, rem_seek = _download_youtube_video_clip(
+                v_url, raw_mp4, start_sec=max(0.0, v_start), end_sec=v_end, clip_sec=v_dur
+            )
+            if ok_dl:
+                if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=rem_seek, clip_sec=v_dur):
                     ready.append((out_mp4, out_jpg))
-                    print(f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from agent URL ({v_url[:60]})", flush=True)
+                    print(
+                        f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from agent URL "
+                        f"({v_url[:60]} @ {v_start:.1f}s-{v_end:.1f}s)",
+                        flush=True,
+                    )
             raw_mp4.unlink(missing_ok=True)
 
     if strict_agent_only:
@@ -823,10 +951,12 @@ def fetch_match_background_videos(
         out_mp4 = assets_dir / f"bg_vid_{slot_idx}.mp4"
         out_jpg = assets_dir / f"bg_{slot_idx}.jpg"
         raw_mp4 = tmp_dir / f"yt_{cand['id']}.mp4"
-        if _download_youtube_video_clip(cand["url"], raw_mp4):
-            # Pick a clean mid-offset so we skip title cards/intros
-            offset = 3.0 if cand["duration"] >= 18 else 1.0
-            if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=offset, clip_sec=clip_sec):
+        offset = 3.0 if cand["duration"] >= 18 else 1.0
+        ok_dl, rem_seek = _download_youtube_video_clip(
+            cand["url"], raw_mp4, start_sec=offset, end_sec=offset + clip_sec, clip_sec=clip_sec
+        )
+        if ok_dl:
+            if _normalize_video_to_9x16(raw_mp4, out_mp4, out_jpg, start_sec=rem_seek, clip_sec=clip_sec):
                 ready.append((out_mp4, out_jpg))
                 print(
                     f"[ai_visual_engine] Prepared 9:16 video BG {out_mp4.name} from YouTube ({cand['title'][:55]})",

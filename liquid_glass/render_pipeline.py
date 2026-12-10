@@ -993,19 +993,17 @@ def _upload_youtube_private_and_set_thumbnail(
 def run_pipeline(
     manifest_path: str | Path,
     repo_root: str | Path,
-    dry_run_compile_only: bool = False,
-    private_only: bool = True,
     preview_only: bool = False,
 ) -> Dict[str, Any]:
     if str(manifest_path).strip().upper() == "DRIVE_LIVE":
         from .drive_live_runner import run_drive_live
         return run_drive_live(
             preview_only=preview_only,
-            private_only=private_only,
+            private_only=False,
         )
     root = Path(repo_root).resolve()
     raw = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    raw["private_only"] = private_only
+    raw["private_only"] = False
     manifest = build_timeline_from_raw(raw)
 
     # 1. Hard Pre-Render Geometry, Angle, WCAG, AABB & Line-Fit Gate
@@ -1029,7 +1027,7 @@ def run_pipeline(
     # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> faster-whisper
     vo_wav: Optional[Path] = None
     if manifest.voiced and manifest.payload.get("voiceover_script"):
-        if not dry_run_compile_only:
+        if True:
             vo_wav, timings = build_synced_voiceover(
                 display_script=str(manifest.payload["voiceover_script"]),
                 work_dir=build_dir / "audio_work",
@@ -1045,7 +1043,7 @@ def run_pipeline(
                 cursor += 260
 
     # 5. Editorial Photos & MIT BiRefNet Matting
-    _prepare_editorial_visuals(manifest, build_dir, allow_network=(not dry_run_compile_only))
+    _prepare_editorial_visuals(manifest, build_dir, allow_network=True)
 
     # 6. Compile HyperFrames index.html & generate multi-platform Liquid Glass covers
     index_html = compile_hyperframes_html(manifest, build_dir)
@@ -1053,7 +1051,7 @@ def run_pipeline(
         manifest=manifest,
         build_dir=build_dir,
         output_dir=root / "output" / "covers",
-        use_hyperframes=(not dry_run_compile_only),
+        use_hyperframes=True,
     )
     _prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
     if _prebuilt_cov.exists():
@@ -1106,7 +1104,7 @@ def run_pipeline(
             format_id=manifest.format_id,
             title=manifest.title,
             description=manifest.description,
-            default_privacy="private" if private_only else "public",
+            default_privacy="public",
             tags=list(manifest.payload.get("tags") or ["football", "shorts", "lotusxi"]),
         )
         result["delivery_mode"] = "drive_preview_queue"
@@ -1126,21 +1124,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Lotus XI V33.0 Next-Gen Liquid Glass Pipeline")
     parser.add_argument("--manifest", required=True, help="Path to JSON manifest")
     parser.add_argument("--repo-root", default=".", help="Repository root directory")
-    parser.add_argument("--dry-run", action="store_true", help="Compile HTML + covers + master audio without Chromium")
-    parser.add_argument("--private-only", action="store_true", default=False, help="Force YouTube privacyStatus=private")
+
     parser.add_argument(
         "--preview-only",
         action="store_true",
         default=False,
         help="Upload MP4 + cover to Drive V33_REVIEW_QUEUE & V33_PUBLISH_QUEUE.json instead of YouTube",
     )
-    args = parser.parse_args()
+    args, _ = parser.parse_known_args()
 
     report = run_pipeline(
         manifest_path=args.manifest,
         repo_root=args.repo_root,
-        dry_run_compile_only=args.dry_run,
-        private_only=args.private_only,
+
         preview_only=args.preview_only,
     )
     print(json.dumps(report, indent=2))

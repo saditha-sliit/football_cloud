@@ -151,7 +151,7 @@ def run_drive_live(
     if not pending:
         print("[drive_live_runner] No pending *_V33_*.json manifests found in V8_FOOTBALL_VIRAL_HUB.")
         # Still run reply engine + cleanup queue sweep
-        pub_rep = run_publish_queue(approve_slugs="", dry_run=preview_only, run_replies=True, run_cleanup=True)
+        pub_rep = {} if preview_only else run_publish_queue(approve_slugs="", run_replies=True, run_cleanup=True)
         return {"rendered": [], "published": pub_rep.get("published", []), "replies": pub_rep.get("replies", {})}
 
     print(f"[drive_live_runner] Found {len(pending)} pending V33 manifest(s) in Drive.")
@@ -191,9 +191,7 @@ def run_drive_live(
                 run_pipeline(
                     manifest_path=local_mf,
                     repo_root=repo_root,
-                    dry_run_compile_only=False,
-                    private_only=private_only,
-                    preview_only=True,  # Always stage to Drive queue first so Stage 2 applies full QA + engagement
+                    preview_only=True,  # Stage 1 Review: stage to Drive V33_REVIEW_QUEUE for QA before Stage 2 Publish
                 )
                 rendered_slugs.append(slug)
 
@@ -205,7 +203,7 @@ def run_drive_live(
                 for it in q_items:
                     if it.get("slug") == slug:
                         it["publish_at"] = str(raw_mf.get("publish_at") or payload.get("publish_at") or "")
-                        it["privacy_status"] = "private" if private_only else str(raw_mf.get("privacy_status") or "public")
+                        it["privacy_status"] = str(raw_mf.get("privacy_status") or "public")
                         it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
                         it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
                         it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
@@ -234,8 +232,7 @@ def run_drive_live(
     if not preview_only and rendered_slugs:
         pub_report = run_publish_queue(
             approve_slugs=",".join(rendered_slugs),
-            privacy_override="private" if private_only else "keep_queue",
-            dry_run=False,
+            privacy_override="keep_queue",
             run_replies=True,
             run_cleanup=True,
         )
@@ -250,15 +247,13 @@ def run_drive_live(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Drive Manifest Runner")
-    parser.add_argument("--preview-only", action="store_true", help="Render to Drive V33_REVIEW_QUEUE only (no YT upload)")
-    parser.add_argument("--private-only", action="store_true", help="Force private visibility on YouTube")
+    parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Runner (Stage 1 Review / Stage 2 Publish)")
+    parser.add_argument("--preview-only", action="store_true", help="Stage 1 Review: render to Drive V33_REVIEW_QUEUE")
     parser.add_argument("--max-items", type=int, default=4, help="Max pending manifests to process per run")
-    args = parser.parse_args()
+    args, _ = parser.parse_known_args()
 
     res = run_drive_live(
         preview_only=args.preview_only,
-        private_only=args.private_only,
         max_items=args.max_items,
     )
     print(json.dumps(res, indent=2))

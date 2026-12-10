@@ -527,15 +527,14 @@ def main() -> None:
         choices=["keep_queue", "private", "unlisted", "public"],
         help="Optional privacyStatus override",
     )
-    parser.add_argument("--dry-run", action="store_true", help="List items without uploading to YouTube")
     parser.add_argument("--skip-replies", action="store_true", help="Skip Viewer Reply & Nested Reply Engine pass")
     parser.add_argument("--skip-cleanup", action="store_true", help="Skip YOUTUBE_CLEANUP_QUEUE_*.json pass")
-    args = parser.parse_args()
+    args, _ = parser.parse_known_args()
 
     res = run_publish_queue(
         approve_slugs=args.approve_slugs,
         privacy_override=args.privacy_override,
-        dry_run=args.dry_run,
+        dry_run=False,
         run_replies=(not args.skip_replies),
         run_cleanup=(not args.skip_cleanup),
     )
