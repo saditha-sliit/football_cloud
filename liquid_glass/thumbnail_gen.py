@@ -120,19 +120,31 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         or p.get("spotlight_fixture")
         or manifest.title
     ).strip()
-    return status_pill, cover_badge, cover_headline, sub_telemetry, accent_hex
+    return _strip_cover_emojis(status_pill), _strip_cover_emojis(cover_badge), _strip_cover_emojis(cover_headline), _strip_cover_emojis(sub_telemetry), accent_hex
+
+
+
+_COVER_EMOJI_RE = re.compile(
+    r"[\U0001F000-\U0001FFFF\U00002600-\U000027BF\uFE0F\u200D]+",
+    flags=re.UNICODE,
+)
+
+
+def _strip_cover_emojis(text: str) -> str:
+    """v17.52: Strip Unicode emojis so headless Chromium never renders monochrome grey glyphs on covers."""
+    return re.sub(r"\s{2,}", " ", _COVER_EMOJI_RE.sub("", str(text or ""))).strip()
 
 
 def _style_headline_html(raw_headline: str) -> str:
     """Highlight 'VS', numbers, currency, or the final impactful word in electric gold."""
-    clean_headline = raw_headline.replace("'", "’").replace("&#x27;", "’").replace("&#X27;", "’")
+    clean_headline = _strip_cover_emojis(raw_headline).replace("'", "’").replace("&#x27;", "’").replace("&#X27;", "’")
     escaped = html.escape(clean_headline.upper(), quote=False)
     # Highlight VS in Versus titles
     if " VS " in escaped:
         parts = escaped.split(" VS ", 1)
         return f'{parts[0]} <span class="hl-gold">VS</span> {parts[1]}'
     # Highlight currency/numbers (e.g., €120M, 4-1, TOP 4)
-    highlighted = re.sub(r"([€$£]?\d[\d.,%-]*[MK]?)", r'<span class="hl-gold">\1</span>', escaped, count=2)
+    highlighted = re.sub(r"([€$£]?\d[\d.,%-]*(?:[MK]\b)?)", r'<span class="hl-gold">\1</span>', escaped, count=2)
     if highlighted != escaped:
         return highlighted
     # Otherwise highlight the last 2 words for punchy editorial contrast
