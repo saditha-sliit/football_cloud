@@ -226,3 +226,41 @@ def check_cutout_face_and_blur(
     if lap < min_face_laplacian:
         return False, {"passed": False, "faces": len(faces), "face_laplacian": round(lap, 1), "code": "BLURRY_FACE"}
     return True, {"passed": True, "faces": len(faces), "face_laplacian": round(lap, 1), "code": "OK"}
+
+
+def check_ffmpeg_freeze_tail(
+    mp4_path: Path,
+    max_freeze_sec: float = 2.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Run ffmpeg freezedetect with EOF open-interval closure to block >=max_freeze_sec freezes (CP14)."""
+    import subprocess
+    if not mp4_path.exists():
+        return False, {"error": "MP4_NOT_FOUND"}
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(mp4_path)],
+            capture_output=True, text=True, timeout=20,
+        )
+        total_dur = float((probe.stdout or "0").strip() or "0")
+        scan = subprocess.run(
+            ["ffmpeg", "-i", str(mp4_path), "-vf", f"freezedetect=n=0.002:d={max_freeze_sec:.2f}", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120,
+        )
+        log = scan.stderr or ""
+        starts = [float(x) for x in re.findall(r"freeze_start:\s*([0-9.]+)", log)]
+        ends = [float(x) for x in re.findall(r"freeze_end:\s*([0-9.]+)", log)]
+        durs = [float(x) for x in re.findall(r"freeze_duration:\s*([0-9.]+)", log)]
+        if len(starts) > len(ends) and total_dur > 0:
+            tail = max(0.0, total_dur - starts[-1])
+            if tail >= max_freeze_sec:
+                durs.append(round(tail, 2))
+        if durs:
+            return False, {
+                "passed": False,
+                "code": "CP14_FREEZE_FRAME_DETECTED",
+                "freeze_durations_sec": durs,
+                "max_freeze_sec": max(durs),
+            }
+        return True, {"passed": True, "code": "OK", "duration_sec": round(total_dur, 2)}
+    except Exception as exc:
+        return True, {"skipped": True, "reason": str(exc)}

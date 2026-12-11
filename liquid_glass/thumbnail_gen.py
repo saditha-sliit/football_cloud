@@ -44,6 +44,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         "F4": "MATCHDAY",
         "F5": "VERSUS",
         "F6": "FULL TIME",
+        "F7": "STORY",
     }
     accent_map = {
         "F1": "#FACC15",  # Electric Gold
@@ -52,6 +53,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         "F4": "#F59E0B",  # UCL Amber Gold
         "F5": "#EF4444",  # Versus Crimson
         "F6": "#34D399",  # Full-Time Emerald
+        "F7": "#FBBF24",  # Warm Cinema Story Gold
     }
     status_pill = str(p.get("status_pill") or default_pills.get(fmt, "LOTUS XI"))
     accent_hex = accent_map.get(fmt, "#FACC15")
@@ -70,7 +72,10 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
             parts = [x for x in (m0, m1, stage_lbl) if x]
         else:
             default_badge = f"{m0} SHOCK".strip() if m0 else "TRANSFER DOSSIER"
-            parts = [x for x in (m0, m1, str(p.get("certainty_tier") or "REPORTED").upper()) if x]
+            _cs_raw = p.get("certainty_stage")
+            _cs_map = {0: "RUMOR", 1: "REPORTED", 2: "AGREED", 3: "OFFICIAL", "0": "RUMOR", "1": "REPORTED", "2": "AGREED", "3": "OFFICIAL", "RUMOR": "RUMOR", "RUMOUR": "RUMOR", "REPORTED": "REPORTED", "AGREED": "AGREED", "OFFICIAL": "OFFICIAL", "CONFIRMED": "OFFICIAL", "DONE": "OFFICIAL"}
+            _cert_resolved = str(p.get("certainty_tier") or _cs_map.get(_cs_raw if isinstance(_cs_raw, int) else str(_cs_raw or "").strip().upper()) or "REPORTED").strip().upper()
+            parts = [x for x in (m0, m1, _cert_resolved) if x]
         sub_telemetry = "  •  ".join(parts[:3])
     elif fmt == "F2":
         default_badge = str(p.get("speaker_role") or p.get("club_hint") or p.get("status_pill") or "BREAKING QUOTE").upper()
@@ -86,8 +91,8 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         top3 = [f"#{r.get('pos','')} {r.get('club','')} {r.get('pts','')}PT" for r in rows[:3]]
         sub_telemetry = "  •  ".join(top3) if top3 else "LEAGUE PHASE LIVE TABLE"
     elif fmt == "F5":
-        lc = str(p.get("left_club", "BAR")).upper()
-        rc = str(p.get("right_club", "RMA")).upper()
+        lc = str(p.get("left_club") or "CLUB A").upper()
+        rc = str(p.get("right_club") or "CLUB B").upper()
         default_badge = f"{lc}  VS  {rc}"
         vstats = p.get("versus_stats") or []
         if vstats:
@@ -96,10 +101,13 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         else:
             sub_telemetry = "2026/27 HEAD-TO-HEAD VERDICT"
     elif fmt == "F6":
-        ht = str(p.get("home_team", "BAR"))[:3].upper()
-        at = str(p.get("away_team", "BAY"))[:3].upper()
+        ht = str(p.get("home_team") or "HOM")[:3].upper()
+        at = str(p.get("away_team") or "AWY")[:3].upper()
         default_badge = f"{ht} {p.get('home_score', '')} - {p.get('away_score', '')} {at}".strip()
         sub_telemetry = f"xG {p.get('home_xg', '3.12')} vs {p.get('away_xg', '1.08')}  •  FULL-TIME PULSE"
+    elif fmt == "F7":
+        default_badge = str(p.get("story_badge") or "HEARTWARMING STORY").upper()
+        sub_telemetry = str(p.get("story_subtitle") or p.get("story_theme") or "TRUE FOOTBALL MOMENT").upper()
     else:
         default_badge = "LOTUS XI"
         sub_telemetry = "FOOTBALL INTELLIGENCE"
@@ -624,6 +632,17 @@ def generate_multiplatform_covers(
                     rendered = True
         except Exception:
             rendered = False
+
+    if rendered and has_prebuilt_cov and out_png.exists():
+        try:
+            import numpy as _np
+            _a = _np.asarray(Image.open(out_png).convert("RGB").resize((180, 320)), dtype=_np.float32)
+            _b = _np.asarray(Image.open(prebuilt_cov).convert("RGB").resize((180, 320)), dtype=_np.float32)
+            if float(_np.mean(_np.abs(_a - _b))) < 3.0:
+                print("[thumbnail_gen] CP10 guard: cover matched raw prebuilt_cover without HUD; forcing Pillow HUD composite.", flush=True)
+                rendered = False
+        except Exception:
+            pass
 
     if not rendered:
         if out_png.is_dir():

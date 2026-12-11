@@ -26,6 +26,17 @@ from .publish_queue import run_publish_queue
 from .render_pipeline import run_pipeline
 
 
+
+
+def _append_stage1_summary(title: str, lines: List[str]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as sf:
+        sf.write(f"\n## {title}\n")
+        for ln in lines:
+            sf.write(f"{ln}\n")
+
 def _list_pending_v33_manifests(drive, hub_folder_id: str) -> List[Dict[str, Any]]:
     q = (
         f"'{hub_folder_id}' in parents "
@@ -247,6 +258,8 @@ def run_drive_live(
 
 
 def main() -> None:
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.41", flush=True)
+    _append_stage1_summary("Lotus XI V33 Stage 1 Run (`v17.41`)", ["- **Shared QA Handoff Log**: [LOTUS_XI_SHARED_QA_HANDOFF_LOG](https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit)"])
     parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Runner (Stage 1 Review / Stage 2 Publish)")
     parser.add_argument("--preview-only", action="store_true", help="Stage 1 Review: render to Drive V33_REVIEW_QUEUE")
     parser.add_argument("--max-items", type=int, default=4, help="Max pending manifests to process per run")

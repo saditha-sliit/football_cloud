@@ -88,6 +88,18 @@ FORMAT_CLOCK_REGISTRY: Dict[str, Dict[str, Any]] = {
         "bgm_file": "bgm_120bpm_stadium.wav",
         "bgm_gain_db": -16.0,
     },
+    "F7": {
+        "name": "Liquid Cinema Story Mode",
+        "duration_ms": 32000,
+        "bpm": 96.00,
+        "beat_ms": 625.0,
+        "bar_ms": 2500.0,
+        "bars": 12,
+        "is_loop": False,
+        "voiced": True,
+        "bgm_file": "bgm_96bpm_emotional.wav",
+        "bgm_gain_db": -22.0,
+    },
 }
 
 
@@ -1129,7 +1141,7 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
     # 1. format alias -> format_id
     if not str(norm.get("format_id") or "").strip():
         alt_fmt = str(norm.get("format") or "").strip().upper()
-        if alt_fmt in ("F1", "F2", "F3", "F4", "F5", "F6"):
+        if alt_fmt in ("F1", "F2", "F3", "F4", "F5", "F6", "F7"):
             norm["format_id"] = alt_fmt
 
     # 2. narration_script alias -> narration
@@ -1212,6 +1224,67 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
     return norm
 
 
+
+
+def build_format7_timeline(raw: Dict[str, Any]) -> TimelineManifest:
+    """Build F7 Liquid Cinema Story Mode (32.0s emotional football storytelling, zero cluttered stats)."""
+    clock = FORMAT_CLOCK_REGISTRY["F7"]
+    payload = dict(raw.get("payload") or {})
+    dur_ms = int(raw.get("duration_ms") or (float(raw.get("duration_sec") or payload.get("duration_sec") or 32.0) * 1000))
+    dur_ms = max(18000, min(58000, dur_ms))
+    headline = str(payload.get("hook_headline") or payload.get("headline") or raw.get("title") or "UNFORGETTABLE MOMENT").strip()
+
+    elements: List[ElementBox] = [
+        ElementBox(
+            element_id="f7_story_header",
+            z_layer="Z4",
+            zone="header",
+            x=72, y=296, w=720, h=64,
+            start_ms=0, end_ms=dur_ms,
+            r_out=32, pad=12, r_in=20,
+        ),
+        ElementBox(
+            element_id="f7_story_card",
+            z_layer="Z4",
+            zone="tier1",
+            x=120, y=860, w=768, h=380,
+            start_ms=0, end_ms=dur_ms,
+            r_out=32, pad=16, r_in=16,
+            text_checks=[
+                {
+                    "slot": "story_headline",
+                    "text": headline[:68],
+                    "font_family": "Barlow Condensed",
+                    "font_size": 52,
+                    "inner_width": 700,
+                    "max_lines": 2,
+                    "max_chars_per_line": 36,
+                }
+            ],
+        ),
+    ]
+
+    return TimelineManifest(
+        slug=str(raw.get("slug") or "v33_f7_story"),
+        format_id="F7",
+        title=str(raw.get("title") or headline),
+        description=str(raw.get("description") or ""),
+        duration_ms=dur_ms,
+        fps=int(raw.get("fps") or 30),
+        bpm=float(clock["bpm"]),
+        is_loop=False,
+        voiced=True,
+        private_only=bool(raw.get("private_only", False)),
+        bgm_file=str(clock["bgm_file"]),
+        bgm_gain_db=float(clock["bgm_gain_db"]),
+        bgm_mute_window_ms=(0, 0),
+        elements=elements,
+        sfx_cues=[],
+        word_timings=[],
+        payload=payload,
+    )
+
+
 def build_timeline_from_raw(raw: Dict[str, Any]) -> TimelineManifest:
     """Dispatch raw manifest dict to the locked format builder (F1..F6)."""
     norm = _normalize_raw_manifest_aliases(raw)
@@ -1223,6 +1296,7 @@ def build_timeline_from_raw(raw: Dict[str, Any]) -> TimelineManifest:
         "F4": build_format4_timeline,
         "F5": build_format5_timeline,
         "F6": build_format6_timeline,
+        "F7": build_format7_timeline,
     }
     if fmt not in builders:
         raise ValueError(f"Unsupported format_id: {fmt}. Supported: {', '.join(builders.keys())}.")

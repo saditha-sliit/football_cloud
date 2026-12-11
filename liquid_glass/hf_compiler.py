@@ -1778,6 +1778,109 @@ def _compile_format6_html(manifest: TimelineManifest) -> str:
 """
 
 
+
+
+def _compile_format7_html(manifest: TimelineManifest) -> str:
+    """Compile F7 Liquid Cinema Story Mode — warm golden Obsidian Liquid Glass storytelling with VO-synced scene sequence."""
+    p = manifest.payload
+    dur = float(manifest.duration_sec or 32.0)
+    pill = html.escape(str(p.get("status_pill") or "STORY MODE").upper())
+    badge = html.escape(str(p.get("story_badge") or "TRUE FOOTBALL STORY").upper())
+    headline = html.escape(str(p.get("hook_headline") or p.get("headline") or manifest.title))
+    beats = p.get("story_beats") or []
+    hero_seq = p.get("prebuilt_hero_sequence") or []
+    bg_video_html = _render_z1_video_backdrop(manifest) if "_render_z1_video_backdrop" in globals() else '<video class="z1-vid" src="assets/bg_vid_1.mp4" muted playsinline autoplay loop></video>'
+
+    # Build hero scene layers (hero_1.png .. hero_N.png)
+    scene_imgs = []
+    for idx_h, h_item in enumerate(hero_seq[:5], start=1):
+        hs = float(h_item.get("start_sec", (idx_h - 1) * (dur / max(1, len(hero_seq)))))
+        he = float(h_item.get("end_sec", idx_h * (dur / max(1, len(hero_seq)))))
+        scene_imgs.append(
+            f'<img class="story-scene" data-start="{hs:.2f}" data-end="{he:.2f}" src="assets/hero_{idx_h}.png" alt="" />'
+        )
+    if not scene_imgs:
+        scene_imgs.append('<img class="story-scene" data-start="0.00" data-end="60.00" src="assets/hero_1.png" alt="" />')
+
+    beat_divs = []
+    total_b = max(1, len(beats))
+    for bi, b in enumerate(beats[:6], start=1):
+        bs = float(b.get("start_sec", (bi - 1) * (dur / total_b)))
+        be = float(b.get("end_sec", bi * (dur / total_b)))
+        b_title = html.escape(str(b.get("beat_title") or f"PART {bi}/{total_b}").upper())
+        b_cap = html.escape(str(b.get("caption") or b.get("text") or ""))
+        beat_divs.append(
+            f'<div class="story-beat" data-start="{bs:.2f}" data-end="{be:.2f}">'
+            f'<div class="beat-tag">{b_title}</div>'
+            f'<div class="beat-caption">{b_cap}</div>'
+            f'</div>'
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{ width: 1080px; height: 1920px; overflow: hidden; background: #0B1120; font-family: 'Inter', 'Barlow Condensed', system-ui, sans-serif; color: #F8FAFC; }}
+  .stage {{ position: relative; width: 1080px; height: 1920px; overflow: hidden; }}
+  .z1-layer, .z1-vid {{ position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; filter: brightness(0.45) contrast(1.06) saturate(1.12); z-index: 1; }}
+  .scrim {{ position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11,17,32,0.58) 0%, rgba(11,17,32,0.18) 38%, rgba(11,17,32,0.88) 78%, rgba(11,17,32,0.96) 100%); z-index: 2; }}
+  .story-scene {{ position: absolute; left: 50%; top: 230px; transform: translateX(-50%); width: 880px; height: 860px; object-fit: contain; opacity: 0; transition: opacity 0.35s ease; filter: drop-shadow(0 24px 48px rgba(0,0,0,0.65)); z-index: 3; }}
+  .header-pill {{ position: absolute; left: 72px; top: 296px; display: flex; align-items: center; gap: 14px; padding: 14px 28px; border-radius: 999px; background: rgba(15,23,42,0.72); border: 1px solid rgba(251,191,36,0.55); backdrop-filter: blur(18px); z-index: 4; }}
+  .dot {{ width: 14px; height: 14px; border-radius: 50%; background: #FBBF24; box-shadow: 0 0 16px #FBBF24; }}
+  .pill-text {{ font-size: 26px; font-weight: 800; letter-spacing: 0.14em; color: #FBBF24; }}
+  .brand-text {{ font-size: 24px; font-weight: 700; letter-spacing: 0.16em; color: #E2E8F0; opacity: 0.9; margin-left: 8px; }}
+  .story-card {{ position: absolute; left: 120px; top: 860px; width: 768px; min-height: 360px; padding: 34px 36px; border-radius: 32px; background: rgba(15,23,42,0.76); border: 1px solid rgba(251,191,36,0.42); box-shadow: 0 24px 60px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18); backdrop-filter: blur(22px); z-index: 4; }}
+  .gold-bar {{ width: 96px; height: 6px; border-radius: 999px; background: linear-gradient(90deg, #FBBF24, #FDE68A); margin-bottom: 18px; }}
+  .story-badge {{ font-size: 22px; font-weight: 800; letter-spacing: 0.14em; color: #FBBF24; margin-bottom: 10px; }}
+  .story-headline {{ font-family: 'Barlow Condensed', 'Inter', sans-serif; font-size: 54px; font-weight: 900; line-height: 1.06; color: #FFFFFF; margin-bottom: 22px; text-transform: uppercase; }}
+  .story-beat {{ display: none; }}
+  .story-beat.active {{ display: block; }}
+  .beat-tag {{ font-size: 22px; font-weight: 800; letter-spacing: 0.12em; color: #67E8F9; margin-bottom: 8px; }}
+  .beat-caption {{ font-size: 36px; font-weight: 700; line-height: 1.28; color: #F1F5F9; }}
+</style>
+</head>
+<body>
+  <div class="stage" data-composition-id="lotus-f7-story" data-duration="{dur:.2f}" data-width="1080" data-height="1920">
+    {bg_video_html}
+    <div class="scrim"></div>
+    {"".join(scene_imgs)}
+    <div class="header-pill">
+      <span class="dot"></span>
+      <span class="pill-text">{pill}</span>
+      <span class="brand-text">LOTUS XI</span>
+    </div>
+    <div class="story-card">
+      <div class="gold-bar"></div>
+      <div class="story-badge">{badge}</div>
+      <div class="story-headline">{headline}</div>
+      {"".join(beat_divs)}
+    </div>
+  </div>
+  <script>
+    window.__applyFrame = function(t) {{
+      document.querySelectorAll('.story-scene').forEach(function(el) {{
+        var s = parseFloat(el.dataset.start || '0'), e = parseFloat(el.dataset.end || '999');
+        el.style.opacity = (t >= s && t < e) ? '1' : '0';
+      }});
+      var beats = document.querySelectorAll('.story-beat');
+      var shown = false;
+      beats.forEach(function(el) {{
+        var s = parseFloat(el.dataset.start || '0'), e = parseFloat(el.dataset.end || '999');
+        var on = (t >= s && t < e);
+        el.classList.toggle('active', on);
+        if (on) shown = true;
+      }});
+      if (!shown && beats.length) beats[beats.length - 1].classList.add('active');
+    }};
+    window.__applyFrame(0);
+  </script>
+</body>
+</html>"""
+
+
 def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile validated manifest (F1..F6) into HyperFrames index.html."""
     global _ACTIVE_COMPILE_DIR, _ACTIVE_DURATION_SEC, _ACTIVE_MANIFEST_PAYLOAD
@@ -1790,6 +1893,7 @@ def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) ->
         "F4": _compile_format4_html,
         "F5": _compile_format5_html,
         "F6": _compile_format6_html,
+        "F7": _compile_format7_html,
     }
     fn = compilers.get(manifest.format_id)
     if fn is None:

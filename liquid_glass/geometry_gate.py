@@ -274,6 +274,10 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
     if fmt == "F1" and strict_agent:
         if not (isinstance(p.get("dossier_tiles"), list) and len(p.get("dossier_tiles")) >= 2):
             errors.append("CP17_BACKEND_DATA_CONTRACT: F1 requires payload.dossier_tiles (>=2 items).")
+        else:
+            for ti, tile in enumerate(p.get("dossier_tiles") or [], start=1):
+                if not isinstance(tile, dict) or not str(tile.get("label") or "").strip() or not str(tile.get("metric") or "").strip():
+                    errors.append(f"CP12_EMPTY_DOSSIER_TILE: F1 dossier_tiles[{ti}] requires non-empty label and metric.")
         if not str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or "").strip():
             errors.append("CP17_F1_QUOTE_REQUIRED: F1 requires non-empty payload.quote_text so the mid-card glass panel never renders empty quotes.")
         if not str(p.get("verdict_left") or "").strip() or not str(p.get("verdict_right") or "").strip():
@@ -281,8 +285,13 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
     elif fmt == "F2":
         if not str(p.get("speaker_name") or p.get("speaker") or "").strip() or not str(p.get("quote_text") or p.get("quote_clause_1") or p.get("quote") or "").strip():
             errors.append("CP17_BACKEND_DATA_CONTRACT: F2 requires speaker_name and quote_text.")
-    elif fmt == "F3" and strict_agent and not (isinstance(p.get("telemetry_metrics"), list) and len(p.get("telemetry_metrics")) >= 2):
-        errors.append("CP17_BACKEND_DATA_CONTRACT: F3 requires payload.telemetry_metrics (>=2 items).")
+    elif fmt == "F3" and strict_agent:
+        if not (isinstance(p.get("telemetry_metrics"), list) and len(p.get("telemetry_metrics")) >= 2):
+            errors.append("CP17_BACKEND_DATA_CONTRACT: F3 requires payload.telemetry_metrics (>=2 items).")
+        else:
+            for mi, tm in enumerate(p.get("telemetry_metrics") or [], start=1):
+                if not isinstance(tm, dict) or not str(tm.get("label") or "").strip() or not str(tm.get("value") or tm.get("metric") or "").strip():
+                    errors.append(f"CP12_EMPTY_TELEMETRY_BAR: F3 telemetry_metrics[{mi}] requires non-empty label and value.")
     elif fmt == "F4" and not (isinstance(p.get("standings_rows"), list) and len(p.get("standings_rows")) >= 4):
         errors.append("CP17_BACKEND_DATA_CONTRACT: F4 requires payload.standings_rows (>=4 rows).")
     elif fmt == "F5" and strict_agent:
@@ -290,11 +299,23 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
             errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires left_name and right_name.")
         if not (isinstance(p.get("versus_stats"), list) and len(p.get("versus_stats")) >= 2):
             errors.append("CP17_BACKEND_DATA_CONTRACT: F5 requires payload.versus_stats (>=2 rows).")
+        else:
+            for vi, vs in enumerate(p.get("versus_stats") or [], start=1):
+                if not isinstance(vs, dict) or not str(vs.get("label") or "").strip() or str(vs.get("left") if vs.get("left") is not None else "").strip() == "" or str(vs.get("right") if vs.get("right") is not None else "").strip() == "":
+                    errors.append(f"CP12_EMPTY_VERSUS_ROW: F5 versus_stats[{vi}] requires non-empty label, left, and right.")
     elif fmt == "F6":
         if not (str(p.get("home_team") or "").strip() and str(p.get("away_team") or "").strip()):
             errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires home_team and away_team.")
         if p.get("home_score") is None or p.get("away_score") is None:
             errors.append("CP17_BACKEND_DATA_CONTRACT: F6 requires home_score and away_score.")
+    elif fmt == "F7" and strict_agent:
+        beats = p.get("story_beats") or []
+        if not isinstance(beats, list) or len(beats) < 3:
+            errors.append("CP17_F7_STORY_BEATS_REQUIRED: F7 Story Mode requires payload.story_beats (>=3 emotional narrative beats).")
+        else:
+            for bi, beat in enumerate(beats, start=1):
+                if not isinstance(beat, dict) or not str(beat.get("caption") or beat.get("text") or "").strip():
+                    errors.append(f"CP12_EMPTY_STORY_BEAT: F7 story_beats[{bi}] requires non-empty caption text.")
 
     if strict_agent:
         # Cover image required
@@ -397,6 +418,10 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                         dur_cap = float(getattr(manifest, "duration_sec", 0.0) or 0.0)
                         if dur_cap > 0 and hs_f >= dur_cap:
                             errors.append(f"CP22_HERO_OUTSIDE_DURATION: {fmt} hero #{idx_h} start_sec ({hs_f}s) >= format duration ({dur_cap}s).")
+                        if dur_cap > 0 and he_f > dur_cap + 0.5:
+                            errors.append(f"CP22_HERO_END_OVERFLOW: {fmt} hero #{idx_h} end_sec ({he_f}s) exceeds duration ({dur_cap}s).")
+                        if (he_f - hs_f) < 0.8:
+                            errors.append(f"CP22_HERO_DWELL_TOO_SHORT: {fmt} hero #{idx_h} dwell ({he_f - hs_f:.2f}s) < 0.8s.")
                         prev_start = hs_f
                     except (TypeError, ValueError):
                         errors.append(f"CP22_HERO_TIMING_MISSING: {fmt} hero #{idx_h} requires start_sec and end_sec.")
@@ -431,6 +456,21 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                 errors.append(
                     f"CP23_RECENT_KIT_UNVERIFIED: {fmt} requires 2026/27 recent player & kit verification (kit_season='2026/27' or recent_kit_verified=true)."
                 )
+
+        # CP4: Guard against accidental BAR badge leak on non-Barcelona topics (v17.39)
+        _topic_lc = f"{manifest.slug} {manifest.title}".lower()
+        _is_barca_topic = any(k in _topic_lc for k in ("barca", "barcelona", "yamal", "pedri", "raphinha", "lewandowski", "flick", "gavi", "cubarsi"))
+        for _ck in ("club_code", "target_club_code", "left_club", "right_club"):
+            if str(p.get(_ck) or "").strip().upper() == "BAR" and not _is_barca_topic:
+                errors.append(f"CP4_WRONG_CLUB_BADGE_BAR: payload.{_ck}='BAR' on non-Barcelona topic '{manifest.slug}'.")
+
+        # CP6/CP11: Disallowed / departed 2026/27 player guard (v17.39)
+        _disallowed = [str(x).strip().lower() for x in (p.get("disallowed_players") or []) if str(x).strip()]
+        if _disallowed:
+            _check_blob = (str(p.get("tactical_board") or "") + " " + str(p.get("prebuilt_hero_sequence") or "")).lower()
+            for _dp in _disallowed:
+                if _dp in _check_blob:
+                    errors.append(f"CP6_DEPARTED_PLAYER_DETECTED: Disallowed player '{_dp}' found in tactical_board or hero_sequence.")
 
     if errors:
         raise ValueError("GEOMETRY_GATE_FAILED:\n- " + "\n- ".join(errors))

@@ -138,6 +138,64 @@ def _fetch_recent_yt_titles(youtube, channel_id: str) -> List[str]:
 
 
 
+
+SHARED_HANDOFF_LOG_URL = "https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit"
+
+
+def _write_stage2_github_summary(
+    items: List[Dict[str, Any]],
+    published_results: List[Dict[str, Any]],
+    thumb_backfill_report: Dict[str, Any],
+    reply_report: Dict[str, Any],
+    quota_ok: bool,
+    queue_link: str,
+    note: str = "",
+) -> None:
+    """Always emit a rich, clickable Markdown summary to GITHUB_STEP_SUMMARY on every Stage 2 run."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
+    review_items = [it for it in items if isinstance(it, dict) and str(it.get("status", "")).strip().lower() == "review"]
+    approved_items = [it for it in items if isinstance(it, dict) and str(it.get("status", "")).strip().lower() == "approved"]
+    published_all = [it for it in items if isinstance(it, dict) and str(it.get("status", "")).strip().lower() == "published"]
+    bf_pending = [it for it in published_all if bool(it.get("needs_thumbnail_backfill")) or it.get("thumbnail_applied") is False]
+
+    lines = [
+        "\n## Lotus XI V33 Stage 2 Summary (`v17.41`)",
+        f"- **YouTube Quota**: `{'OK' if quota_ok else 'EXHAUSTED (resets 13:30 SLST / 08:00 UTC)'}` | **Published This Run**: `{len(published_results)}` | **Waiting Review**: `{len(review_items)}` | **Approved**: `{len(approved_items)}` | **Thumbnail Backfill Pending**: `{len(bf_pending)}`",
+        f"- **Quick Links**: [V33_PUBLISH_QUEUE.json]({queue_link}) · [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})" if queue_link else f"- **Quick Links**: [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})",
+    ]
+    if note:
+        lines.append(f"- **Run Note**: {note}")
+
+    if published_results:
+        lines.append("\n### Published This Run")
+        lines.append("| Slug | Privacy | Notify | Seed Comment | YouTube Link |")
+        lines.append("|---|---|---|---|---|")
+        for row in published_results:
+            url = row.get("youtube_url", "DRY-RUN")
+            lines.append(f"| `{row['slug']}` | `{row['privacy']}` | `{row.get('notify', False)}` | `{row.get('seed_comment_id', '')}` | [Watch]({url}) |")
+
+    if review_items:
+        lines.append("\n### Videos Waiting for CP1–CP16 Visual QA (`status: review`)")
+        lines.append("| Slug | Format | Title | Video | Cover | QA Sheet |")
+        lines.append("|---|---|---|---|---|---|")
+        for it in review_items:
+            v_lnk = f"[MP4]({it['video_url']})" if it.get("video_url") else "—"
+            c_lnk = f"[Cover]({it['cover_url']})" if it.get("cover_url") else "—"
+            q_lnk = f"[Sheet]({it['qa_sheet_url']})" if it.get("qa_sheet_url") else "—"
+            lines.append(f"| `{it.get('slug','')}` | `{it.get('format_id','')}` | {it.get('title','')} | {v_lnk} | {c_lnk} | {q_lnk} |")
+    else:
+        lines.append("\n- **Review Queue**: `0` videos currently waiting in `status: review`.")
+
+    if thumb_backfill_report and (thumb_backfill_report.get("applied") or thumb_backfill_report.get("errors")):
+        lines.append(f"\n- **Thumbnail Backfill**: applied=`{len(thumb_backfill_report.get('applied') or [])}`, errors=`{len(thumb_backfill_report.get('errors') or [])}`")
+    if reply_report:
+        lines.append(f"- **Viewer Reply Engine**: top=`{reply_report.get('replied_top', 0)}`, nested=`{reply_report.get('replied_nested', 0)}`")
+
+    with open(summary_path, "a", encoding="utf-8") as sf:
+        sf.write("\n".join(lines) + "\n")
+
 def _is_youtube_quota_available(youtube, channel_id: str) -> bool:
     """1-unit YouTube Data API v3 pre-flight check before any upload or thumbnail write."""
     if youtube is None:
@@ -403,6 +461,17 @@ def run_publish_queue(
         elif st in ("approved", "pending"):
             print(f"[publish_queue] HARD-BLOCKED (NO_CP1_CP16_PASS) {slug}: {qa_reason}")
 
+    has_thumb_backfill = any(
+        (bool(it.get("needs_thumbnail_backfill")) or it.get("thumbnail_applied") is False)
+        and str(it.get("status", "")).strip().lower() == "published"
+        and str(it.get("youtube_video_id") or "").strip()
+        for it in items
+    )
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.41", flush=True)
+    if not dry_run and not targets and not has_thumb_backfill and not run_replies:
+        print("[publish_queue] Zero approved uploads and zero thumbnail backfills — exiting with 0 YouTube API units used.", flush=True)
+        _write_stage2_github_summary(items, [], {}, {}, True, queue_link, note="Zero approved uploads & zero thumbnail backfills (0 YouTube API units used).")
+        return {"published": [], "quota_ok": True, "skipped_zero_work": True, "queue_url": queue_link}
     quota_ok = True if dry_run else _is_youtube_quota_available(youtube, DEFAULT_CHANNEL_ID)
     if not dry_run and youtube is not None and quota_ok:
         _sync_deleted_youtube_videos(youtube, items)
@@ -549,21 +618,23 @@ def run_publish_queue(
                 }
             )
 
-    # 4b. Code Sync v17.11: Backfill missing seed/pinned comments on any published videos now live
-    seed_backfill_report = backfill_missing_seed_comments(
-        youtube=youtube,
-        items=items,
-        channel_id=DEFAULT_CHANNEL_ID,
-        dry_run=dry_run,
-    )
-    if seed_backfill_report.get("changed") and not dry_run:
-        saved_bf = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
-        queue_fid = saved_bf["id"]
-        queue_link = saved_bf["webViewLink"]
+    # 4b. Code Sync v17.41: Gate seed backfill & viewer reply engine strictly behind quota_ok
+    seed_backfill_report = {}
+    if quota_ok:
+        seed_backfill_report = backfill_missing_seed_comments(
+            youtube=youtube,
+            items=items,
+            channel_id=DEFAULT_CHANNEL_ID,
+            dry_run=dry_run,
+        )
+        if seed_backfill_report.get("changed") and not dry_run:
+            saved_bf = save_publish_queue(drive, review_folder_id, items, existing_file_id=queue_fid)
+            queue_fid = saved_bf["id"]
+            queue_link = saved_bf["webViewLink"]
 
-    # 5. Viewer Reply & Nested Reply Engine pass
+    # 5. Viewer Reply & Nested Reply Engine pass (only when quota_ok)
     reply_report = {}
-    if run_replies:
+    if run_replies and quota_ok:
         reply_report = run_viewer_reply_engine(
             youtube=youtube,
             channel_id=DEFAULT_CHANNEL_ID,
@@ -572,18 +643,14 @@ def run_publish_queue(
             dry_run=dry_run,
         )
 
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
-    if summary_path and published_results:
-        with open(summary_path, "a", encoding="utf-8") as sf:
-            sf.write("\n### Lotus XI V33 Fast Publisher Results\n")
-            sf.write("| Slug | Privacy | Notify | Seed Comment | YouTube Link |\n|---|---|---|---|---|\n")
-            for row in published_results:
-                url = row.get("youtube_url", "DRY-RUN")
-                sf.write(f"| `{row['slug']}` | `{row['privacy']}` | `{row.get('notify', False)}` | `{row.get('seed_comment_id', '')}` | {url} |\n")
-            if reply_report:
-                sf.write(f"\nReply Engine: top={reply_report.get('replied_top', 0)}, nested={reply_report.get('replied_nested', 0)}\n")
-            if queue_link:
-                sf.write(f"\nUpdated queue: [V33_PUBLISH_QUEUE.json]({queue_link})\n")
+    _write_stage2_github_summary(
+        items=items,
+        published_results=published_results,
+        thumb_backfill_report=thumb_backfill_report,
+        reply_report=reply_report,
+        quota_ok=quota_ok,
+        queue_link=queue_link,
+    )
 
     return {
         "published": published_results,

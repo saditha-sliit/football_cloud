@@ -59,6 +59,7 @@ from .rights_matting import (
     verify_sharp_solo_front_cutout,
 )
 from .thumbnail_gen import generate_multiplatform_covers
+from .qa_guards import check_ffmpeg_freeze_tail
 from .timeline_spec import TimelineManifest, WordTiming, build_timeline_from_raw
 
 
@@ -920,6 +921,7 @@ def _run_hyperframes_check_and_render(project_dir: Path, out_video_only: Path, f
     """Run verified hyperframes@0.9.70 check --json, snapshot QA frames, and MP4 render."""
     env = os.environ.copy()
     env["HYPERFRAMES_NO_TELEMETRY"] = "1"
+    env.setdefault("NODE_OPTIONS", "--max-old-space-size=6144")
 
     check_proc = subprocess.run(
         ["npx", "--no-install", "hyperframes", "check", str(project_dir), "--json"],
