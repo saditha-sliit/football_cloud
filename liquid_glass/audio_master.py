@@ -399,6 +399,10 @@ def master_manifest_audio(
     else:
         mix_labels.append("[bgm_base]")
 
+    # Ensure all template animation SFX cues exist even when custom studio BGM replaces the synth BGM bed
+    if manifest.sfx_cues and any(not (ad / cue.sfx_file).exists() for cue in manifest.sfx_cues):
+        generate_all_audio_assets(ad)
+
     # Add millisecond-stamped SFX cues
     for idx, cue in enumerate(manifest.sfx_cues):
         sfx_path = ad / cue.sfx_file
