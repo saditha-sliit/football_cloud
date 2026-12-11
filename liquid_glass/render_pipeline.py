@@ -1252,7 +1252,21 @@ def run_pipeline(
     manifest.payload["cover_metadata"] = cover_meta
     manifest.save_json(build_dir / "locked_timeline_manifest.json")
 
-    # 7. Master broadcast audio (-14 LUFS 2-pass + sidechain + 40ms loop crossfade)
+    # 7. Download Native Studio BGM (v17.45) & Master broadcast audio (-14 LUFS 2-pass + sidechain + 40ms loop crossfade)
+    _bgm_id = str(manifest.payload.get("prebuilt_bgm_drive_id") or "").strip()
+    if _bgm_id and not str(manifest.payload.get("prebuilt_bgm_path") or "").strip():
+        _bgm_dst = build_dir / "assets" / "prebuilt_bgm.audio"
+        _bgm_dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            from .drive_queue import get_drive_service, download_drive_file
+            _bgm_drive = get_drive_service()
+            download_drive_file(_bgm_drive, _bgm_id, _bgm_dst)
+            if _bgm_dst.exists() and _bgm_dst.stat().st_size > 8_000:
+                manifest.payload["prebuilt_bgm_path"] = str(_bgm_dst)
+                print(f"[render_pipeline] Loaded native studio BGM from Drive ({_bgm_dst.stat().st_size}B)!", flush=True)
+        except Exception as _bgm_exc:
+            print(f"[render_pipeline] Prebuilt BGM download warning ({_bgm_id}): {_bgm_exc}", flush=True)
+
     audio_master = master_manifest_audio(
         manifest=manifest,
         audio_assets_dir=assets_root / "audio",

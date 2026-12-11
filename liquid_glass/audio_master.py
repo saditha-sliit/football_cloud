@@ -323,9 +323,20 @@ def master_manifest_audio(
     wd.mkdir(parents=True, exist_ok=True)
     dur_s = manifest.duration_sec
 
-    bgm_path = ad / manifest.bgm_file
-    if not bgm_path.exists():
-        generate_all_audio_assets(ad)
+    # Code Sync v17.45: Prefer agent-generated native studio BGM (Lyria) over synthesized fallback
+    _custom_bgm = Path(str((manifest.payload or {}).get("prebuilt_bgm_path") or "")) if (manifest.payload or {}).get("prebuilt_bgm_path") else None
+    if _custom_bgm and _custom_bgm.exists() and _custom_bgm.stat().st_size > 8_000:
+        _decoded_bgm = wd / "studio_bgm_48k.wav"
+        subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(_custom_bgm), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(_decoded_bgm)],
+            check=True,
+        )
+        bgm_path = _decoded_bgm
+        print(f"[audio_master] Using native studio BGM: {_custom_bgm.name} (zero synth fallback!)", flush=True)
+    else:
+        bgm_path = ad / manifest.bgm_file
+        if not bgm_path.exists():
+            generate_all_audio_assets(ad)
 
     # Prepare loop-wrapped BGM if is_loop=True (exact NumPy 40ms equal-power crossfade — zero FFmpeg version bugs)
     bgm_prepped = wd / "bgm_prepped.wav"
