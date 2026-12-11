@@ -517,24 +517,118 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
     )
 
 
-def _render_player_pill(gid: str, cx: int, cy: int, label: str, accent: str, fill_dot: str) -> str:
-    """Render a clean, auto-sized, zero-overflow tactical player pill with jersey dot."""
+def _extract_jersey_tag(label: str, fallback: str = "★") -> str:
+    m = re.search(r"#(\d{1,2})", label)
+    if m:
+        return m.group(1)
+    toks = [t for t in re.split(r"[^A-Za-z0-9]+", label) if t]
+    if toks:
+        return toks[0][:2].upper()
+    return fallback
+
+
+def _path_start_xy(d: str) -> Tuple[int, int] | None:
+    m = re.match(r"\s*M\s*([0-9.]+)\s+([0-9.]+)", d.strip())
+    if not m:
+        return None
+    return (int(float(m.group(1))), int(float(m.group(2))))
+
+
+def _render_player_pill(
+    gid: str,
+    cx: int,
+    cy: int,
+    label: str,
+    accent: str,
+    fill_dot: str,
+    canvas_w: int = 720,
+    min_y: int = 58,
+    max_y: int = 334,
+    wrap_group: bool = True,
+) -> str:
+    """Render a broadcast-grade Liquid Glass tactical player pill with glowing club node."""
     esc = html.escape(label)
-    w = _pill_width(label, min_w=82, char_w=9.4, pad=36)
-    # Clamp horizontally inside SVG canvas [18 .. 702]
-    x = max(18, min(702 - w, cx - w // 2))
-    y = max(62, min(352, cy - 13))
+    w = _pill_width(label, min_w=84, char_w=8.4, pad=34)
+    x = max(18, min(canvas_w - 18 - w, cx - w // 2))
+    y = max(min_y, min(max_y, cy - 13))
+    inner = (
+        f'              <rect x="{x}" y="{y}" width="{w}" height="24" rx="12" fill="rgba(6,12,24,0.92)" stroke="{accent}" stroke-width="1.6"/>\n'
+        f'              <circle cx="{x + 12}" cy="{y + 12}" r="6" fill="{fill_dot}" stroke="{accent}" stroke-width="1.3"/>\n'
+        f'              <text x="{x + 23}" y="{y + 16}" fill="#F8FAFC" font-family="Inter,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.4">{esc}</text>'
+    )
+    if wrap_group:
+        return f'            <g id="{gid}" opacity="0">\n{inner}\n            </g>'
+    return inner
+
+
+def _render_defensive_block(
+    defenders: List[Tuple[int, int, str]],
+    def_color: str,
+    def_text: str,
+    sx: float = 1.0,
+    sy: float = 1.0,
+) -> str:
+    """Render opponent defensive compactness lines + 3D-shaded broadcast player tokens."""
+    outfield = []
+    nodes = []
+    for dx, dy, dlbl in defenders:
+        fx, fy = int(dx * sx), int(dy * sy)
+        is_gk = dlbl.upper() == "GK"
+        if not is_gk:
+            outfield.append((fx, fy, dlbl))
+        d_fill = "#F59E0B" if is_gk else def_color
+        d_txt = "#0F172A" if is_gk else def_text
+        ring_col = "rgba(251,191,36,0.55)" if is_gk else "rgba(248,113,113,0.48)"
+        nodes.append(
+            f'            <g class="def-node">'
+            f'<circle cx="{fx}" cy="{fy}" r="16" fill="{ring_col}" opacity="0.22"/>'
+            f'<circle cx="{fx}" cy="{fy + 2}" r="11.5" fill="rgba(0,0,0,0.45)"/>'
+            f'<circle cx="{fx}" cy="{fy}" r="11.5" fill="{d_fill}" stroke="#F8FAFC" stroke-width="2" opacity="0.96"/>'
+            f'<text x="{fx}" y="{fy + 3.5}" text-anchor="middle" fill="{d_txt}" font-family="Inter,sans-serif" font-size="8.5" font-weight="900">{html.escape(dlbl)}</text>'
+            f'</g>'
+        )
+
+    # Connect outfield defenders sorted left-to-right to visualize the defensive block
+    lines = []
+    if len(outfield) >= 2:
+        pts_sorted = sorted(outfield, key=lambda p: p[0])
+        poly_pts = " ".join(f"{x},{y}" for x, y, _ in pts_sorted)
+        lines.append(
+            f'            <polyline points="{poly_pts}" fill="none" stroke="rgba(248,113,113,0.18)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+        lines.append(
+            f'            <polyline points="{poly_pts}" fill="none" stroke="rgba(248,113,113,0.68)" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>'
+        )
+    return "\n".join(lines + nodes)
+
+
+def _render_attacker_origin_token(path_d: str, label: str, accent: str, atk_color: str, atk_text: str) -> str:
+    xy = _path_start_xy(path_d)
+    if not xy:
+        return ""
+    ax, ay = xy
+    tag = html.escape(_extract_jersey_tag(label))
     return (
-        f'            <g id="{gid}" opacity="0">\n'
-        f'              <rect x="{x}" y="{y}" width="{w}" height="26" rx="13" fill="rgba(8,14,26,0.94)" stroke="{accent}" stroke-width="1.8"/>\n'
-        f'              <circle cx="{x + 13}" cy="{y + 13}" r="5.5" fill="{fill_dot}" stroke="{accent}" stroke-width="1.2"/>\n'
-        f'              <text x="{x + 24}" y="{y + 17}" fill="#F8FAFC" font-family="Inter,sans-serif" font-size="12.5" font-weight="800" letter-spacing="0.4">{esc}</text>\n'
-        f'            </g>'
+        f'              <circle cx="{ax}" cy="{ay}" r="16" fill="{accent}" opacity="0.22"/>'
+        f'<circle cx="{ax}" cy="{ay + 2}" r="11.5" fill="rgba(0,0,0,0.48)"/>'
+        f'<circle cx="{ax}" cy="{ay}" r="11.5" fill="{atk_color}" stroke="{accent}" stroke-width="2.2"/>'
+        f'<text x="{ax}" y="{ay + 3.5}" text-anchor="middle" fill="{atk_text}" font-family="Inter,sans-serif" font-size="9" font-weight="900">{tag}</text>'
+    )
+
+
+def _render_zone_brackets(x: int, y: int, w: int, h: int, color: str = "#67E8F9", bl: int = 12) -> str:
+    x2, y2 = x + w, y + h
+    return (
+        f'              <path d="M {x} {y + bl} L {x} {y} L {x + bl} {y} '
+        f'M {x2 - bl} {y} L {x2} {y} L {x2} {y + bl} '
+        f'M {x} {y2 - bl} L {x} {y2} L {x + bl} {y2} '
+        f'M {x2 - bl} {y2} L {x2} {y2} L {x2} {y2 - bl}" '
+        f'fill="none" stroke="{color}" stroke-width="2.4" stroke-linecap="round"/>'
     )
 
 
 def render_f1_tactical_svg(manifest: TimelineManifest) -> str:
-    """Render dynamic, broadcast-grade F1 Tactical Board SVG (720x380).
+    """Render advanced broadcast-grade 3D AR F1 Tactical Board SVG (720x380).
 
     Preserves all GSAP IDs:
       pitch-outline, pitch-decoy, pitch-pass, pitch-arc,
@@ -544,29 +638,36 @@ def render_f1_tactical_svg(manifest: TimelineManifest) -> str:
     zx, zy, zw, zh = spec.zone_box
     tx, ty = spec.target_xy
 
-    # Defender nodes (club-colored circles + short role labels)
-    def_svg_parts = []
-    for dx, dy, dlbl in spec.defenders:
-        d_fill = "#F59E0B" if dlbl == "GK" else spec.def_color
-        d_txt = "#0F172A" if dlbl == "GK" else spec.def_text
-        def_svg_parts.append(
-            f'            <g class="def-node">'
-            f'<circle cx="{dx}" cy="{dy}" r="11" fill="{d_fill}" stroke="#FFFFFF" stroke-width="1.8" opacity="0.92"/>'
-            f'<text x="{dx}" y="{dy + 3.5}" text-anchor="middle" fill="{d_txt}" font-family="Inter,sans-serif" font-size="8.5" font-weight="800">{html.escape(dlbl)}</text>'
-            f'</g>'
-        )
-    defenders_svg = "\n".join(def_svg_parts)
+    defenders_svg = _render_defensive_block(spec.defenders, spec.def_color, spec.def_text, 1.0, 1.0)
 
-    pill_lw = _render_player_pill("pitch-lbl-lw", *spec.lbl_1, accent="#34D399", fill_dot=spec.atk_color)
-    pill_9 = _render_player_pill("pitch-lbl-9", *spec.lbl_2, accent="#67E8F9", fill_dot=spec.atk_color)
-    pill_rw = _render_player_pill("pitch-lbl-rw", *spec.lbl_3, accent="#FACC15", fill_dot=spec.atk_color)
+    tok_1 = _render_attacker_origin_token(spec.decoy_path, spec.lbl_1[2], "#34D399", spec.atk_color, spec.atk_text)
+    tok_2 = _render_attacker_origin_token(spec.arc_path, spec.lbl_2[2], "#67E8F9", spec.atk_color, spec.atk_text)
+    tok_3 = _render_attacker_origin_token(spec.pass_path, spec.lbl_3[2], "#FACC15", spec.atk_color, spec.atk_text)
 
-    # Formation pill width on right side of top telemetry bar
+    pill_lw = _render_player_pill("pitch-lbl-lw", *spec.lbl_1, accent="#34D399", fill_dot=spec.atk_color, canvas_w=720, min_y=58, max_y=326)
+    pill_9 = _render_player_pill("pitch-lbl-9", *spec.lbl_2, accent="#67E8F9", fill_dot=spec.atk_color, canvas_w=720, min_y=58, max_y=326)
+    pill_rw = _render_player_pill("pitch-lbl-rw", *spec.lbl_3, accent="#FACC15", fill_dot=spec.atk_color, canvas_w=720, min_y=58, max_y=326)
+
     fm_w = _pill_width(spec.formation, min_w=96, char_w=7.0, pad=18)
     fm_x = 702 - fm_w
+    z_brackets = _render_zone_brackets(zx, zy, zw, zh, "#67E8F9", 11)
+    z_lbl_w = min(zw - 8, max(92, len(spec.zone_label) * 7 + 16))
 
-    return f"""          <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:linear-gradient(180deg,#0A1322 0%,#0B1926 100%);border:1px solid rgba(255,255,255,0.16);overflow:hidden;">
+    return f"""          <svg viewBox="0 0 720 380" width="720" height="380" style="border-radius:20px;background:linear-gradient(180deg,#06131E 0%,#082022 100%);border:1px solid rgba(103,232,249,0.28);overflow:hidden;">
             <defs>
+              <linearGradient id="f1-turf" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0B3027"/>
+                <stop offset="55%" stop-color="#0D3B2F"/>
+                <stop offset="100%" stop-color="#07221C"/>
+              </linearGradient>
+              <radialGradient id="f1-flood" cx="50%" cy="22%" r="65%">
+                <stop offset="0%" stop-color="rgba(56,189,248,0.16)"/>
+                <stop offset="100%" stop-color="rgba(6,19,30,0)"/>
+              </radialGradient>
+              <radialGradient id="f1-zone-glow" cx="50%" cy="50%" r="60%">
+                <stop offset="0%" stop-color="rgba(52,211,153,0.28)"/>
+                <stop offset="100%" stop-color="rgba(56,189,248,0.06)"/>
+              </radialGradient>
               <marker id="arrow-emerald" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
                 <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>
               </marker>
@@ -577,44 +678,68 @@ def render_f1_tactical_svg(manifest: TimelineManifest) -> str:
                 <path d="M 1 1 L 11 6 L 1 11 z" fill="#FACC15"/>
               </marker>
               <pattern id="zone-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
-                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(103,232,249,0.22)" stroke-width="2"/>
+                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(103,232,249,0.28)" stroke-width="2"/>
+              </pattern>
+              <pattern id="goal-net-f1" width="6" height="6" patternUnits="userSpaceOnUse">
+                <path d="M 6 0 L 0 0 0 6" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="0.8"/>
               </pattern>
             </defs>
 
-            <!-- Dedicated Top Telemetry Bar (y=0..44, ZERO collision with pitch y=52..366) -->
-            <rect x="0" y="0" width="720" height="44" fill="rgba(6,12,24,0.92)"/>
-            <line x1="0" y1="44" x2="720" y2="44" stroke="rgba(103,232,249,0.25)" stroke-width="1"/>
-            <circle cx="22" cy="22" r="4.5" fill="#34D399"/>
-            <text x="34" y="27" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13.5" font-weight="800" letter-spacing="1.0">{html.escape(spec.header_badge)}</text>
-            <rect x="{fm_x}" y="10" width="{fm_w}" height="24" rx="12" fill="rgba(56,189,248,0.14)" stroke="rgba(103,232,249,0.45)" stroke-width="1"/>
-            <text x="{fm_x + fm_w // 2}" y="26" text-anchor="middle" fill="#E0F2FE" font-family="Inter,sans-serif" font-size="11" font-weight="800" letter-spacing="0.6">{html.escape(spec.formation)}</text>
+            <!-- Dedicated Top Telemetry Bar (y=0..42) -->
+            <rect x="0" y="0" width="720" height="42" fill="rgba(5,10,20,0.95)"/>
+            <line x1="0" y1="42" x2="720" y2="42" stroke="rgba(103,232,249,0.32)" stroke-width="1"/>
+            <circle cx="20" cy="21" r="4.5" fill="#34D399"/>
+            <circle cx="20" cy="21" r="8" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="1.2"/>
+            <text x="34" y="26" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800" letter-spacing="1.0">{html.escape(spec.header_badge)}</text>
+            <rect x="{fm_x}" y="9" width="{fm_w}" height="24" rx="12" fill="rgba(56,189,248,0.16)" stroke="rgba(103,232,249,0.55)" stroke-width="1.2"/>
+            <text x="{fm_x + fm_w // 2}" y="25" text-anchor="middle" fill="#E0F2FE" font-family="Inter,sans-serif" font-size="11" font-weight="800" letter-spacing="0.6">{html.escape(spec.formation)}</text>
 
-            <!-- Mowed Turf Striping inside Pitch (y=52..366) -->
-            <rect x="34" y="52" width="652" height="314" rx="6" fill="rgba(14,42,38,0.42)"/>
-            <rect x="34" y="52" width="652" height="45" fill="rgba(16,185,129,0.05)"/>
-            <rect x="34" y="142" width="652" height="45" fill="rgba(16,185,129,0.05)"/>
-            <rect x="34" y="232" width="652" height="45" fill="rgba(16,185,129,0.05)"/>
-            <rect x="34" y="322" width="652" height="44" fill="rgba(16,185,129,0.05)"/>
+            <!-- Broadcast Turf, Mowed Stripes & Stadium Floodlight Glow (y=50..352) -->
+            <rect x="34" y="50" width="652" height="302" rx="6" fill="url(#f1-turf)"/>
+            <rect x="34" y="50" width="652" height="302" rx="6" fill="url(#f1-flood)"/>
+            <rect x="34" y="50" width="652" height="38" fill="rgba(255,255,255,0.035)"/>
+            <rect x="34" y="126" width="652" height="38" fill="rgba(255,255,255,0.035)"/>
+            <rect x="34" y="202" width="652" height="38" fill="rgba(255,255,255,0.035)"/>
+            <rect x="34" y="278" width="652" height="38" fill="rgba(255,255,255,0.035)"/>
 
-            <!-- Pitch Markings (Goal, 6-yd box, 18-yd box, Penalty spot, Arc, Halfway arc) -->
-            <rect id="pitch-outline" x="34" y="52" width="652" height="314" rx="4" fill="none" stroke="rgba(255,255,255,0.36)" stroke-width="2.5" stroke-dasharray="1940" stroke-dashoffset="1940"/>
-            <rect x="314" y="46" width="92" height="8" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="2"/>
-            <rect x="272" y="52" width="176" height="46" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.8"/>
-            <rect x="176" y="52" width="368" height="128" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="2.2"/>
-            <circle cx="360" cy="144" r="3.5" fill="rgba(255,255,255,0.55)"/>
-            <path d="M 304 180 A 68 68 0 0 0 416 180" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
-            <circle cx="360" cy="366" r="64" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+            <!-- 5-Lane Positional Play Tactical Channel Guides (Half-Spaces) -->
+            <line x1="164" y1="50" x2="164" y2="352" stroke="rgba(103,232,249,0.14)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="274" y1="50" x2="274" y2="352" stroke="rgba(103,232,249,0.14)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="446" y1="50" x2="446" y2="352" stroke="rgba(103,232,249,0.14)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="556" y1="50" x2="556" y2="352" stroke="rgba(103,232,249,0.14)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="34" y1="224" x2="686" y2="224" stroke="rgba(255,255,255,0.08)" stroke-width="1" stroke-dasharray="3 7"/>
 
-            <!-- Dynamic Shaded Target Tactical Zone -->
-            <rect x="{zx}" y="{zy}" width="{zw}" height="{zh}" rx="12" fill="url(#zone-hatch)" stroke="rgba(103,232,249,0.55)" stroke-width="1.8" stroke-dasharray="6 4"/>
-            <text x="{zx + zw // 2}" y="{zy + 16}" text-anchor="middle" fill="#A5F3FC" font-family="Inter,sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.8">{html.escape(spec.zone_label)}</text>
+            <!-- Crisp Pitch Markings & Goal Net -->
+            <rect id="pitch-outline" x="34" y="50" width="652" height="302" rx="4" fill="none" stroke="rgba(255,255,255,0.52)" stroke-width="2.4" stroke-dasharray="1920" stroke-dashoffset="1920"/>
+            <rect x="314" y="42" width="92" height="10" fill="url(#goal-net-f1)" stroke="rgba(255,255,255,0.78)" stroke-width="2"/>
+            <rect x="272" y="50" width="176" height="44" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.8"/>
+            <rect x="176" y="50" width="368" height="122" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="2.2"/>
+            <circle cx="360" cy="138" r="3.5" fill="rgba(255,255,255,0.7)"/>
+            <path d="M 304 172 A 68 68 0 0 0 416 172" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="2"/>
+            <path d="M 34 64 A 14 14 0 0 0 48 50" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1.8"/>
+            <path d="M 672 50 A 14 14 0 0 0 686 64" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1.8"/>
+            <circle cx="360" cy="352" r="58" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="2"/>
 
-            <!-- Opponent Defensive Block -->
+            <!-- Dynamic AR Target Zone with Corner Brackets & Heat Glow -->
+            <rect x="{zx}" y="{zy}" width="{zw}" height="{zh}" rx="10" fill="url(#f1-zone-glow)"/>
+            <rect x="{zx}" y="{zy}" width="{zw}" height="{zh}" rx="10" fill="url(#zone-hatch)" stroke="rgba(103,232,249,0.65)" stroke-width="1.6" stroke-dasharray="6 4"/>
+{z_brackets}
+            <rect x="{zx + (zw - z_lbl_w) // 2}" y="{zy + 5}" width="{z_lbl_w}" height="17" rx="4" fill="rgba(5,10,20,0.88)"/>
+            <text x="{zx + zw // 2}" y="{zy + 17}" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.8">{html.escape(spec.zone_label)}</text>
+
+            <!-- Opponent Defensive Block & Compactness Chain -->
 {defenders_svg}
 
-            <!-- Dynamic Tactical Trajectories -->
-            <path id="pitch-decoy" d="{spec.decoy_path}" fill="none" stroke="#34D399" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 7" marker-end="url(#arrow-emerald)" opacity="0"/>
-            <path id="pitch-pass" d="{spec.pass_path}" fill="none" stroke="#FACC15" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 7" marker-end="url(#arrow-gold)" opacity="0"/>
+            <!-- Attacking Origin Tokens -->
+            <g opacity="0.95">
+{tok_1}
+{tok_2}
+{tok_3}
+            </g>
+
+            <!-- Dynamic Broadcast Trajectories with Neon Glow Halos -->
+            <path id="pitch-decoy" d="{spec.decoy_path}" fill="none" stroke="#34D399" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="10 7" marker-end="url(#arrow-emerald)" opacity="0"/>
+            <path id="pitch-pass" d="{spec.pass_path}" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="10 7" marker-end="url(#arrow-gold)" opacity="0"/>
             <path id="pitch-arc" d="{spec.arc_path}" fill="none" stroke="#67E8F9" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="360" stroke-dashoffset="360" marker-end="url(#arrow-cyan)"/>
 
             <!-- Story-Specific Attacking Player Pills -->
@@ -622,14 +747,28 @@ def render_f1_tactical_svg(manifest: TimelineManifest) -> str:
 {pill_9}
 {pill_rw}
 
-            <!-- Finish / Impact Target Pulse -->
-            <circle id="pitch-radar" cx="{tx}" cy="{ty}" r="22" fill="rgba(103,232,249,0.28)" stroke="#67E8F9" stroke-width="2.5" opacity="0"/>
-            <circle id="pitch-marker" cx="{tx}" cy="{ty}" r="10" fill="#FACC15" stroke="#0F172A" stroke-width="2" opacity="0"/>
+            <!-- Concentric AR Impact Target Reticle -->
+            <g id="pitch-radar" opacity="0">
+              <circle cx="{tx}" cy="{ty}" r="28" fill="none" stroke="#67E8F9" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.85"/>
+              <circle cx="{tx}" cy="{ty}" r="18" fill="rgba(103,232,249,0.22)" stroke="#67E8F9" stroke-width="2.2"/>
+              <line x1="{tx - 24}" y1="{ty}" x2="{tx + 24}" y2="{ty}" stroke="rgba(250,204,21,0.75)" stroke-width="1.2"/>
+              <line x1="{tx}" y1="{ty - 24}" x2="{tx}" y2="{ty + 24}" stroke="rgba(250,204,21,0.75)" stroke-width="1.2"/>
+            </g>
+            <circle id="pitch-marker" cx="{tx}" cy="{ty}" r="9" fill="#FACC15" stroke="#0F172A" stroke-width="2" opacity="0"/>
+
+            <!-- Pro Broadcast Bottom Legend Bar (y=356..380) -->
+            <rect x="0" y="356" width="720" height="24" fill="rgba(5,10,20,0.94)"/>
+            <line x1="0" y1="356" x2="720" y2="356" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+            <circle cx="34" cy="368" r="3.5" fill="#34D399"/><text x="44" y="372" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9.5" font-weight="700">OVERLOAD RUN</text>
+            <circle cx="164" cy="368" r="3.5" fill="#67E8F9"/><text x="174" y="372" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9.5" font-weight="700">KILLER PASS</text>
+            <circle cx="282" cy="368" r="3.5" fill="#FACC15"/><text x="292" y="372" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9.5" font-weight="700">SWITCH / FINISH</text>
+            <line x1="422" y1="368" x2="440" y2="368" stroke="#F87171" stroke-width="2" stroke-dasharray="4 3"/><text x="448" y="372" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9.5" font-weight="700">DEFENSIVE LINE</text>
+            <text x="686" y="372" text-anchor="end" fill="#67E8F9" font-family="Inter,sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.8">AR TACTICAL LENS</text>
           </svg>"""
 
 
 def render_f3_tactical_svg(manifest: TimelineManifest) -> str:
-    """Render dynamic 3D AR Tactical Lens SVG (615x410) for Format 3.
+    """Render advanced broadcast-grade 3D AR Tactical Lens SVG (615x410) for Format 3.
 
     Preserves all GSAP IDs:
       f3-zone-box, f3-run-1, f3-run-2, f3-pass-3, f3-radar.
@@ -637,7 +776,7 @@ def render_f3_tactical_svg(manifest: TimelineManifest) -> str:
     spec = resolve_tactical_board(manifest)
 
     # Scale F1 (720x380) coordinates cleanly into F3 (615x410) pitch space
-    sx, sy = 615.0 / 720.0, 410.0 / 380.0
+    sx, sy = 615.0 / 720.0, 386.0 / 380.0
 
     def _scale_path(d: str) -> str:
         tokens = d.split()
@@ -666,23 +805,50 @@ def render_f3_tactical_svg(manifest: TimelineManifest) -> str:
     f3_zx, f3_zy, f3_zw, f3_zh = int(zx * sx), int(zy * sy), int(zw * sx), int(zh * sy)
     tx, ty = int(spec.target_xy[0] * sx), int(spec.target_xy[1] * sy)
 
-    def_nodes = []
-    for dx, dy, dlbl in spec.defenders:
-        fx, fy = int(dx * sx), int(dy * sy)
-        d_fill = "#F59E0B" if dlbl == "GK" else spec.def_color
-        d_txt = "#0F172A" if dlbl == "GK" else spec.def_text
-        def_nodes.append(
-            f'            <circle cx="{fx}" cy="{fy}" r="11" fill="{d_fill}" stroke="#FFFFFF" stroke-width="1.8" opacity="0.92"/>'
-            f'<text x="{fx}" y="{fy + 3.5}" text-anchor="middle" fill="{d_txt}" font-family="Inter,sans-serif" font-size="8.5" font-weight="800">{html.escape(dlbl)}</text>'
-        )
-    defenders_svg = "\n".join(def_nodes)
+    defenders_svg = _render_defensive_block(spec.defenders, spec.def_color, spec.def_text, sx, sy)
+
+    p1 = _scale_path(spec.decoy_path)
+    p2 = _scale_path(spec.arc_path)
+    p3 = _scale_path(spec.pass_path)
 
     l1x, l1y, l1t = int(spec.lbl_1[0] * sx), int(spec.lbl_1[1] * sy), spec.lbl_1[2]
     l2x, l2y, l2t = int(spec.lbl_2[0] * sx), int(spec.lbl_2[1] * sy), spec.lbl_2[2]
     l3x, l3y, l3t = int(spec.lbl_3[0] * sx), int(spec.lbl_3[1] * sy), spec.lbl_3[2]
 
-    return f"""          <svg viewBox="0 0 615 410" width="615" height="410" style="border-radius:20px;background:linear-gradient(180deg,#0A1322 0%,#0B1926 100%);border:1px solid rgba(255,255,255,0.16);overflow:hidden;">
+    tok_1 = _render_attacker_origin_token(p1, l1t, "#34D399", spec.atk_color, spec.atk_text)
+    tok_2 = _render_attacker_origin_token(p2, l2t, "#67E8F9", spec.atk_color, spec.atk_text)
+    tok_3 = _render_attacker_origin_token(p3, l3t, "#FACC15", spec.atk_color, spec.atk_text)
+
+    pill_1 = _render_player_pill("", l1x, l1y, l1t, "#34D399", spec.atk_color, canvas_w=615, min_y=56, max_y=354, wrap_group=False)
+    pill_2 = _render_player_pill("", l2x, l2y, l2t, "#67E8F9", spec.atk_color, canvas_w=615, min_y=56, max_y=354, wrap_group=False)
+    pill_3 = _render_player_pill("", l3x, l3y, l3t, "#FACC15", spec.atk_color, canvas_w=615, min_y=56, max_y=354, wrap_group=False)
+
+    fm_w = _pill_width(spec.formation, min_w=88, char_w=6.6, pad=16)
+    fm_x = 601 - fm_w
+    z_brackets = _render_zone_brackets(f3_zx, f3_zy, f3_zw, f3_zh, "#67E8F9", 11)
+    z_lbl_w = min(f3_zw - 8, max(88, len(spec.zone_label) * 6.8 + 14))
+
+    return f"""          <svg viewBox="0 0 615 410" width="615" height="410" style="border-radius:20px;background:linear-gradient(180deg,#06131E 0%,#082022 100%);border:1px solid rgba(103,232,249,0.28);overflow:hidden;">
             <defs>
+              <linearGradient id="f3-turf" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0B3027"/>
+                <stop offset="55%" stop-color="#0D3B2F"/>
+                <stop offset="100%" stop-color="#07221C"/>
+              </linearGradient>
+              <radialGradient id="f3-flood" cx="50%" cy="22%" r="68%">
+                <stop offset="0%" stop-color="rgba(56,189,248,0.18)"/>
+                <stop offset="100%" stop-color="rgba(6,19,30,0)"/>
+              </radialGradient>
+              <radialGradient id="f3-zone-glow" cx="50%" cy="50%" r="60%">
+                <stop offset="0%" stop-color="rgba(52,211,153,0.30)"/>
+                <stop offset="100%" stop-color="rgba(56,189,248,0.08)"/>
+              </radialGradient>
+              <pattern id="f3-zone-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(103,232,249,0.30)" stroke-width="2"/>
+              </pattern>
+              <pattern id="goal-net-f3" width="6" height="6" patternUnits="userSpaceOnUse">
+                <path d="M 6 0 L 0 0 0 6" fill="none" stroke="rgba(255,255,255,0.30)" stroke-width="0.8"/>
+              </pattern>
               <marker id="f3-em" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
                 <path d="M 1 1 L 11 6 L 1 11 z" fill="#34D399"/>
               </marker>
@@ -694,44 +860,90 @@ def render_f3_tactical_svg(manifest: TimelineManifest) -> str:
               </marker>
             </defs>
 
-            <!-- Dedicated Top Telemetry Bar (y=0..42, ZERO pitch overlap) -->
-            <rect x="0" y="0" width="615" height="42" fill="rgba(6,12,24,0.92)"/>
-            <line x1="0" y1="42" x2="615" y2="42" stroke="rgba(103,232,249,0.28)" stroke-width="1"/>
-            <circle cx="20" cy="21" r="4" fill="#34D399"/>
-            <text x="32" y="26" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800" letter-spacing="0.9">{html.escape(spec.header_badge)}</text>
+            <!-- Dedicated Top Telemetry Bar (y=0..42) -->
+            <rect x="0" y="0" width="615" height="42" fill="rgba(5,10,20,0.95)"/>
+            <line x1="0" y1="42" x2="615" y2="42" stroke="rgba(103,232,249,0.32)" stroke-width="1"/>
+            <circle cx="19" cy="21" r="4" fill="#34D399"/>
+            <circle cx="19" cy="21" r="7.5" fill="none" stroke="rgba(52,211,153,0.45)" stroke-width="1.2"/>
+            <text x="32" y="25.5" fill="#67E8F9" font-family="Inter,sans-serif" font-size="12" font-weight="800" letter-spacing="0.8">{html.escape(spec.header_badge[:34])}</text>
+            <rect x="{fm_x}" y="9" width="{fm_w}" height="24" rx="12" fill="rgba(56,189,248,0.16)" stroke="rgba(103,232,249,0.55)" stroke-width="1.2"/>
+            <text x="{fm_x + fm_w // 2}" y="25" text-anchor="middle" fill="#E0F2FE" font-family="Inter,sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.5">{html.escape(spec.formation)}</text>
 
-            <!-- Pitch & Markings (y=50..392) -->
-            <rect x="26" y="50" width="563" height="342" rx="6" fill="rgba(14,42,38,0.44)" stroke="rgba(255,255,255,0.34)" stroke-width="2.5"/>
-            <rect x="268" y="44" width="79" height="8" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="2"/>
-            <rect x="148" y="50" width="319" height="136" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.2"/>
-            <rect x="232" y="50" width="151" height="48" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.8"/>
-            <circle cx="307" cy="148" r="3.5" fill="rgba(255,255,255,0.55)"/>
-            <circle cx="307" cy="392" r="56" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+            <!-- Rich Broadcast Turf, Mowed Stripes & Floodlight Vignette (y=48..380) -->
+            <rect x="24" y="48" width="567" height="332" rx="6" fill="url(#f3-turf)"/>
+            <rect x="24" y="48" width="567" height="332" rx="6" fill="url(#f3-flood)"/>
+            <rect x="24" y="48" width="567" height="42" fill="rgba(255,255,255,0.038)"/>
+            <rect x="24" y="132" width="567" height="42" fill="rgba(255,255,255,0.038)"/>
+            <rect x="24" y="216" width="567" height="42" fill="rgba(255,255,255,0.038)"/>
+            <rect x="24" y="300" width="567" height="42" fill="rgba(255,255,255,0.038)"/>
 
-            <!-- Animated Target Zone -->
+            <!-- 5-Lane Positional Play Tactical Channel Guides (Half-Spaces) -->
+            <line x1="138" y1="48" x2="138" y2="380" stroke="rgba(103,232,249,0.15)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="234" y1="48" x2="234" y2="380" stroke="rgba(103,232,249,0.15)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="381" y1="48" x2="381" y2="380" stroke="rgba(103,232,249,0.15)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="477" y1="48" x2="477" y2="380" stroke="rgba(103,232,249,0.15)" stroke-width="1" stroke-dasharray="4 6"/>
+            <line x1="24" y1="236" x2="591" y2="236" stroke="rgba(255,255,255,0.08)" stroke-width="1" stroke-dasharray="3 7"/>
+
+            <!-- Crisp Pitch Markings, Goal Net, Penalty Arc & Corner Arcs -->
+            <rect x="24" y="48" width="567" height="332" rx="6" fill="none" stroke="rgba(255,255,255,0.52)" stroke-width="2.4"/>
+            <rect x="268" y="41" width="79" height="9" fill="url(#goal-net-f3)" stroke="rgba(255,255,255,0.80)" stroke-width="2"/>
+            <rect x="148" y="48" width="319" height="132" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="2.2"/>
+            <rect x="232" y="48" width="151" height="46" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.8"/>
+            <circle cx="307" cy="144" r="3.5" fill="rgba(255,255,255,0.72)"/>
+            <path d="M 256 180 A 60 60 0 0 0 358 180" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="2"/>
+            <path d="M 24 62 A 14 14 0 0 0 38 48" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1.8"/>
+            <path d="M 577 48 A 14 14 0 0 0 591 62" fill="none" stroke="rgba(255,255,255,0.38)" stroke-width="1.8"/>
+            <circle cx="307" cy="380" r="54" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="2"/>
+
+            <!-- Animated AR Target Zone with Glow, Hatch & Targeting Brackets -->
             <g id="f3-zone-box" opacity="0">
-              <rect x="{f3_zx}" y="{f3_zy}" width="{f3_zw}" height="{f3_zh}" rx="12" fill="rgba(103,232,249,0.14)" stroke="#67E8F9" stroke-width="2.2" stroke-dasharray="7 5"/>
-              <rect x="{f3_zx + 4}" y="{f3_zy + f3_zh - 22}" width="{min(f3_zw - 8, max(84, len(spec.zone_label) * 7 + 14))}" height="18" rx="4" fill="rgba(6,12,24,0.88)"/><text x="{f3_zx + 10}" y="{f3_zy + f3_zh - 10}" fill="#67E8F9" font-family="Inter,sans-serif" font-size="10" font-weight="800">{html.escape(spec.zone_label)}</text>
+              <rect x="{f3_zx}" y="{f3_zy}" width="{f3_zw}" height="{f3_zh}" rx="10" fill="url(#f3-zone-glow)"/>
+              <rect x="{f3_zx}" y="{f3_zy}" width="{f3_zw}" height="{f3_zh}" rx="10" fill="url(#f3-zone-hatch)" stroke="#67E8F9" stroke-width="1.8" stroke-dasharray="7 5"/>
+{z_brackets}
+              <rect x="{f3_zx + 5}" y="{f3_zy + f3_zh - 21}" width="{z_lbl_w}" height="17" rx="4" fill="rgba(5,10,20,0.92)"/>
+              <text x="{f3_zx + 11}" y="{f3_zy + f3_zh - 9}" fill="#67E8F9" font-family="Inter,sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.6">{html.escape(spec.zone_label)}</text>
             </g>
 
-            <!-- Opponent Defenders -->
+            <!-- Opponent Defensive Block & Compactness Chain -->
 {defenders_svg}
 
-            <!-- Animated Tactical Runs & Passes -->
+            <!-- Animated Tactical Runs & Passes (Glow Halo + Origin Player Token + Liquid Glass Pill) -->
             <g id="f3-run-1" opacity="0">
-              <path d="{_scale_path(spec.decoy_path)}" fill="none" stroke="#34D399" stroke-width="4.5" stroke-dasharray="10 7" marker-end="url(#f3-em)"/>
-              <text x="{max(64, min(550, l1x))}" y="{min(384, l1y)}" text-anchor="middle" fill="#34D399" font-family="Inter,sans-serif" font-size="13" font-weight="800">{html.escape(l1t)}</text>
+              <path d="{p1}" fill="none" stroke="#34D399" stroke-width="11" stroke-linecap="round" opacity="0.20"/>
+              <path d="{p1}" fill="none" stroke="#34D399" stroke-width="4.2" stroke-linecap="round" stroke-dasharray="10 7" marker-end="url(#f3-em)"/>
+{tok_1}
+{pill_1}
             </g>
             <g id="f3-run-2" opacity="0">
-              <path d="{_scale_path(spec.arc_path)}" fill="none" stroke="#67E8F9" stroke-width="5.5" marker-end="url(#f3-cy)"/>
-              <text x="{max(64, min(550, l2x))}" y="{min(384, l2y)}" text-anchor="middle" fill="#67E8F9" font-family="Inter,sans-serif" font-size="13" font-weight="800">{html.escape(l2t)}</text>
+              <path d="{p2}" fill="none" stroke="#67E8F9" stroke-width="12" stroke-linecap="round" opacity="0.22"/>
+              <path d="{p2}" fill="none" stroke="#67E8F9" stroke-width="5.2" stroke-linecap="round" marker-end="url(#f3-cy)"/>
+{tok_2}
+{pill_2}
             </g>
             <g id="f3-pass-3" opacity="0">
-              <path d="{_scale_path(spec.pass_path)}" fill="none" stroke="#FACC15" stroke-width="4.5" stroke-dasharray="9 6" marker-end="url(#f3-gd)"/>
-              <text x="{max(64, min(550, l3x))}" y="{min(384, l3y)}" text-anchor="middle" fill="#FACC15" font-family="Inter,sans-serif" font-size="13" font-weight="800">{html.escape(l3t)}</text>
+              <path d="{p3}" fill="none" stroke="#FACC15" stroke-width="11" stroke-linecap="round" opacity="0.20"/>
+              <path d="{p3}" fill="none" stroke="#FACC15" stroke-width="4.2" stroke-linecap="round" stroke-dasharray="9 6" marker-end="url(#f3-gd)"/>
+{tok_3}
+{pill_3}
             </g>
 
-            <circle id="f3-radar" cx="{tx}" cy="{ty}" r="18" fill="rgba(250,204,21,0.28)" stroke="#FACC15" stroke-width="2.8" opacity="0"/>
+            <!-- Concentric AR Impact Radar & Crosshair Reticle -->
+            <g id="f3-radar" opacity="0">
+              <circle cx="{tx}" cy="{ty}" r="26" fill="none" stroke="#FACC15" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.85"/>
+              <circle cx="{tx}" cy="{ty}" r="16" fill="rgba(250,204,21,0.24)" stroke="#FACC15" stroke-width="2.4"/>
+              <line x1="{tx - 22}" y1="{ty}" x2="{tx + 22}" y2="{ty}" stroke="#FEF08A" stroke-width="1.3"/>
+              <line x1="{tx}" y1="{ty - 22}" x2="{tx}" y2="{ty + 22}" stroke="#FEF08A" stroke-width="1.3"/>
+              <circle cx="{tx}" cy="{ty}" r="5.5" fill="#FACC15" stroke="#0F172A" stroke-width="1.5"/>
+            </g>
+
+            <!-- Pro Broadcast Bottom Legend Bar (y=386..410) -->
+            <rect x="0" y="386" width="615" height="24" fill="rgba(5,10,20,0.95)"/>
+            <line x1="0" y1="386" x2="615" y2="386" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+            <circle cx="24" cy="398" r="3.5" fill="#34D399"/><text x="33" y="401.5" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9" font-weight="700">RUN</text>
+            <circle cx="78" cy="398" r="3.5" fill="#67E8F9"/><text x="87" y="401.5" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9" font-weight="700">KEY PASS</text>
+            <circle cx="164" cy="398" r="3.5" fill="#FACC15"/><text x="173" y="401.5" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9" font-weight="700">SWITCH</text>
+            <line x1="234" y1="398" x2="250" y2="398" stroke="#F87171" stroke-width="2" stroke-dasharray="4 3"/><text x="257" y="401.5" fill="#CBD5E1" font-family="Inter,sans-serif" font-size="9" font-weight="700">DEF BLOCK</text>
+            <text x="593" y="401.5" text-anchor="end" fill="#67E8F9" font-family="Inter,sans-serif" font-size="9" font-weight="800" letter-spacing="0.8">3D AR TACTICAL LENS</text>
           </svg>"""
 
 

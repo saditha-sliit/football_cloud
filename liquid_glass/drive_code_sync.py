@@ -81,14 +81,47 @@ def _dispatch_workflow(pat: str, repo: str, workflow_file: str, ref: str, inputs
         return False
 
 
+
+def _count_pending_v33_manifests(drive, hub_folder_id: str) -> int:
+    try:
+        q = (
+            f"'{hub_folder_id}' in parents "
+            "and name contains '_V33_' "
+            "and name contains '.json' "
+            "and trashed = false"
+        )
+        res = (
+            drive.files()
+            .list(q=q, pageSize=20, fields="files(id, name)")
+            .execute()
+        )
+        files = res.get("files") or []
+        pending = [
+            f for f in files
+            if not str(f.get("name") or "").startswith(
+                ("V33_PUBLISH_QUEUE", "YOUTUBE_CLEANUP_QUEUE", "LOTUS_XI_", "ARCHIVED_")
+            )
+        ]
+        return len(pending)
+    except Exception as exc:
+        print(f"[drive_code_sync] Pending check warning (defaulting has_pending=true): {exc}")
+        return 1
+
+
 def sync_from_drive(workflow_file: str, ref: str, inputs_json: str) -> Dict[str, Any]:
     _set_github_output("workflow_restarted", "false")
+    _set_github_output("has_pending", "true")
+    _set_github_output("pending_count", "0")
     hub_id = os.environ.get("VIRAL_HUB_FOLDER_ID", "").strip()
     if not hub_id:
         print("[drive_code_sync] VIRAL_HUB_FOLDER_ID not set; using repo code.")
         return {"synced": False, "reason": "no_hub_id"}
 
     drive = get_drive_service()
+    pending_count = _count_pending_v33_manifests(drive, hub_id)
+    _set_github_output("has_pending", "true" if pending_count > 0 else "false")
+    _set_github_output("pending_count", str(pending_count))
+    print(f"[drive_code_sync] Pending V33 manifests in Drive hub: {pending_count}")
     q_dir = (
         f"'{hub_id}' in parents and name = '{SYNC_FOLDER_NAME}' "
         "and mimeType = 'application/vnd.google-apps.folder' and trashed = false"

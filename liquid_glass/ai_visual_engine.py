@@ -666,6 +666,17 @@ def verify_trimmed_video_clean(out_mp4: Path, clip_sec: float = 5.5) -> Tuple[bo
     sampled = 0
     try:
         dur = max(1.0, float(clip_sec))
+        try:
+            _pr = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(out_mp4)],
+                capture_output=True, text=True, timeout=15
+            )
+            if _pr.returncode == 0 and _pr.stdout.strip():
+                _actual_dur = float(_pr.stdout.strip())
+                if _actual_dur >= 1.0:
+                    dur = min(dur, _actual_dur)
+        except Exception:
+            pass
         for idx, frac in enumerate((0.10, 0.30, 0.50, 0.70, 0.90), start=1):
             ts = max(0.0, min(dur - 0.15, dur * frac))
             jpg = probe_dir / f"f_{idx}.jpg"

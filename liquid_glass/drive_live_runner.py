@@ -234,9 +234,12 @@ def run_drive_live(
             except Exception as exc:
                 err_s = str(exc)
                 print(f"[drive_live_runner] ERROR rendering {slug} ({fname}): {err_s} — skipping to next manifest.")
-                if any(tok in err_s for tok in ("GEOMETRY_GATE_FAILED", "CP3_CP8_MISSING_HERO_CUTOUT", "CP3_MISSING_BACKGROUND_MEDIA", "CP19_MISSING_STADIUM_BACKGROUND")):
-                    print(f"[drive_live_runner] Anti-Loop Quarantine: moving deterministic failure {fname} -> V33_FAILED_MANIFESTS")
+                # Directive v68 (v17.53): Zero-Waste Anti-Loop Quarantine — move ANY failed manifest to V33_FAILED_MANIFESTS on attempt #1 so GitHub Actions never burns minutes retrying a broken manifest
+                print(f"[drive_live_runner] Anti-Loop Quarantine (v17.53): moving failed manifest {fname} -> V33_FAILED_MANIFESTS")
+                try:
                     _archive_manifest(drive, fid, hub_id, failed_archive_id)
+                except Exception as q_exc:
+                    print(f"[drive_live_runner] Quarantine move warning: {q_exc}")
                 continue
 
     # Stage 2: Publish approved items to YouTube (with freeze QA, anti-dup, seed comment, reply engine, cleanup)
@@ -258,7 +261,7 @@ def run_drive_live(
 
 
 def main() -> None:
-    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.43", flush=True)
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.55", flush=True)
     _append_stage1_summary("Lotus XI V33 Stage 1 Run (`v17.43`)", ["- **Shared QA Handoff Log**: [LOTUS_XI_SHARED_QA_HANDOFF_LOG](https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit)"])
     parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Runner (Stage 1 Review / Stage 2 Publish)")
     parser.add_argument("--preview-only", action="store_true", help="Stage 1 Review: render to Drive V33_REVIEW_QUEUE")
