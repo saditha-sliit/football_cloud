@@ -148,21 +148,32 @@ def synthesize_voiceover_raw(
         ) from edge_err
 
 
-def trim_silences_first(in_audio: str | Path, out_wav: str | Path) -> Path:
-    """Strip pauses > 150ms BEFORE word-level alignment and lock to 48kHz stereo WAV."""
+def trim_silences_first(
+    in_audio: str | Path,
+    out_wav: str | Path,
+    preserve_natural_pauses: bool = False,
+) -> Path:
+    """Normalize to 48kHz stereo WAV; for studio VO preserve natural mid-sentence pauses (v17.56)."""
     out = Path(out_wav)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if preserve_natural_pauses:
+        af = (
+            "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-48dB,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        )
+    else:
+        af = (
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:"
+            "stop_periods=-1:stop_duration=0.15:stop_threshold=-42dB,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        )
     cmd = [
         "ffmpeg",
         "-y",
         "-i",
         str(in_audio),
         "-af",
-        (
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:"
-            "stop_periods=-1:stop_duration=0.15:stop_threshold=-42dB,"
-            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-        ),
+        af,
         str(out),
     ]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
@@ -183,6 +194,7 @@ def align_words_post_trim(
             str(trimmed_wav),
             vad_filter=True,
             word_timestamps=True,
+            initial_prompt=(display_script or "")[:400] or None,
         )
         timings: List[WordTiming] = []
         for seg in segments:
@@ -233,6 +245,16 @@ def _map_clean_display_words(raw_timings: List[WordTiming], display_script: str)
     d_norm = [_norm(w) for w in display_words]
     r_norm = [_norm(rt.word) for rt in raw_timings]
     sm = SequenceMatcher(None, d_norm, r_norm, autojunk=False)
+    # v17.56 CP25_SCRIPT_VO_MISMATCH_GUARD: if spoken Whisper transcript diverges significantly
+    # from display_script (ratio < 0.78), NEVER force wrong script words over spoken audio —
+    # lock dynamic captions directly to Whisper's exact spoken words & millisecond timestamps!
+    if sm.ratio() < 0.78:
+        print(
+            f"[audio_align] CP25_SCRIPT_VO_MISMATCH_GUARD: display vs spoken ratio={sm.ratio():.2f} < 0.78 "
+            "— locking captions directly to spoken Whisper transcript for 100% VO sync!",
+            flush=True,
+        )
+        return raw_timings
     mapped: List[WordTiming] = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         d_slice = display_words[i1:i2]
@@ -303,6 +325,6 @@ def build_synced_voiceover(
                 "Generate studio humanized voiceover in the agent and pass payload.prebuilt_voiceover_drive_id for all F1-F7 Shorts."
             )
         raw_mp3 = synthesize_voiceover_raw(tts_text, wd / "vo_raw.mp3", voice=voice, rate=rate)
-    trimmed_wav = trim_silences_first(raw_mp3, wd / "vo_trimmed.wav")
+    trimmed_wav = trim_silences_first(raw_mp3, wd / "vo_trimmed.wav", preserve_natural_pauses=bool(_prebuilt_vo and _prebuilt_vo.exists()))
     timings = align_words_post_trim(trimmed_wav, display_script)
     return trimmed_wav, timings
