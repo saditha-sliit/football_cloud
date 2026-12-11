@@ -322,6 +322,12 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
         if not str(p.get("prebuilt_cover_drive_id") or "").strip():
             errors.append("CP17_MISSING_COVER: strict_agent_assets=true requires payload.prebuilt_cover_drive_id.")
 
+        # CP24: Studio Humanized Voiceover Lock (v17.44 — ALL formats F1-F7 voiced; zero silent Shorts, zero robotic edge-tts)
+        if not str(p.get("prebuilt_voiceover_drive_id") or p.get("prebuilt_voiceover_path") or "").strip():
+            errors.append(
+                f"CP24_STUDIO_VOICEOVER_REQUIRED: {fmt} requires agent-generated studio voiceover in payload.prebuilt_voiceover_drive_id (all formats F1-F7 are voiced; silent Shorts and robotic edge-tts are permanently disabled)."
+            )
+
         _stop = {
             "the", "and", "for", "with", "from", "that", "this", "into", "over", "after",
             "before", "will", "have", "been", "were", "their", "about", "football", "soccer",

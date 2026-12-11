@@ -1185,15 +1185,38 @@ def run_pipeline(
     if gsap_src.exists():
         shutil.copy2(gsap_src, build_dir / "assets" / "gsap.min.js")
 
-    # 4. Voiced Formats: Phonetic Dict -> edge-tts>=7.3.1 -> Trim Silences FIRST -> faster-whisper
+    # 4. All Formats (F1-F7) Voiced: Download Studio Humanized WAV -> Trim Silences FIRST -> Alignment (v17.44)
+    _vo_id = str(manifest.payload.get("prebuilt_voiceover_drive_id") or "").strip()
+    if _vo_id and not str(manifest.payload.get("prebuilt_voiceover_path") or "").strip():
+        _vo_dst = build_dir / "assets" / "prebuilt_voiceover.wav"
+        _vo_dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            from .drive_queue import get_drive_service, download_drive_file
+            _vo_drive = get_drive_service()
+            download_drive_file(_vo_drive, _vo_id, _vo_dst)
+            if _vo_dst.exists() and _vo_dst.stat().st_size > 8_000:
+                manifest.payload["prebuilt_voiceover_path"] = str(_vo_dst)
+                print(f"[render_pipeline] Loaded studio humanized voiceover from Drive ({_vo_dst.stat().st_size}B) — zero edge-tts!", flush=True)
+        except Exception as _vo_exc:
+            print(f"[render_pipeline] Prebuilt voiceover download warning ({_vo_id}): {_vo_exc}", flush=True)
+
     vo_wav: Optional[Path] = None
-    if manifest.voiced and manifest.payload.get("voiceover_script"):
+    _vo_script = str(
+        manifest.payload.get("voiceover_script")
+        or manifest.payload.get("quote_text")
+        or manifest.payload.get("hook_title")
+        or manifest.title
+        or ""
+    ).strip()
+    if manifest.voiced and (_vo_script or manifest.payload.get("prebuilt_voiceover_path")):
         if True:
             vo_wav, timings = build_synced_voiceover(
-                display_script=str(manifest.payload["voiceover_script"]),
+                display_script=_vo_script,
                 work_dir=build_dir / "audio_work",
                 voice=str(manifest.payload.get("voice", "en-GB-RyanNeural")),
                 rate=str(manifest.payload.get("voice_rate", "+10%")),
+                prebuilt_voiceover_path=manifest.payload.get("prebuilt_voiceover_path"),
+                strict_agent_assets=bool(manifest.payload.get("strict_agent_assets", True)),
             )
             manifest.word_timings = timings
         else:

@@ -161,7 +161,7 @@ def _write_stage2_github_summary(
     bf_pending = [it for it in published_all if bool(it.get("needs_thumbnail_backfill")) or it.get("thumbnail_applied") is False]
 
     lines = [
-        "\n## Lotus XI V33 Stage 2 Summary (`v17.41`)",
+        "\n## Lotus XI V33 Stage 2 Summary (`v17.43`)",
         f"- **YouTube Quota**: `{'OK' if quota_ok else 'EXHAUSTED (resets 13:30 SLST / 08:00 UTC)'}` | **Published This Run**: `{len(published_results)}` | **Waiting Review**: `{len(review_items)}` | **Approved**: `{len(approved_items)}` | **Thumbnail Backfill Pending**: `{len(bf_pending)}`",
         f"- **Quick Links**: [V33_PUBLISH_QUEUE.json]({queue_link}) · [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})" if queue_link else f"- **Quick Links**: [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})",
     ]
@@ -467,7 +467,7 @@ def run_publish_queue(
         and str(it.get("youtube_video_id") or "").strip()
         for it in items
     )
-    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.41", flush=True)
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.43", flush=True)
     if not dry_run and not targets and not has_thumb_backfill and not run_replies:
         print("[publish_queue] Zero approved uploads and zero thumbnail backfills — exiting with 0 YouTube API units used.", flush=True)
         _write_stage2_github_summary(items, [], {}, {}, True, queue_link, note="Zero approved uploads & zero thumbnail backfills (0 YouTube API units used).")
@@ -618,7 +618,7 @@ def run_publish_queue(
                 }
             )
 
-    # 4b. Code Sync v17.41: Gate seed backfill & viewer reply engine strictly behind quota_ok
+    # 4b. Code Sync v17.43: Gate seed backfill & viewer reply engine strictly behind quota_ok
     seed_backfill_report = {}
     if quota_ok:
         seed_backfill_report = backfill_missing_seed_comments(

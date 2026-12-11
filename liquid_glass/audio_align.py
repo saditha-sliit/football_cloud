@@ -284,13 +284,25 @@ def build_synced_voiceover(
     voice: str = "en-GB-RyanNeural",
     rate: str = "+10%",
     phonetic_json: Optional[str | Path] = None,
+    prebuilt_voiceover_path: Optional[str | Path] = None,
+    strict_agent_assets: bool = True,
 ) -> Tuple[Path, List[WordTiming]]:
-    """Complete 4-step pipeline: phonetics -> TTS -> trim silences -> post-trim stable-ts alignment."""
+    """Complete 4-step pipeline: studio prebuilt WAV -> trim silences -> post-trim alignment (v17.44)."""
     wd = Path(work_dir)
     wd.mkdir(parents=True, exist_ok=True)
     overrides = load_phonetic_overrides(phonetic_json)
     tts_text = apply_pronunciation_dictionary(display_script, overrides)
-    raw_mp3 = synthesize_voiceover_raw(tts_text, wd / "vo_raw.mp3", voice=voice, rate=rate)
+    _prebuilt_vo = Path(str(prebuilt_voiceover_path)) if prebuilt_voiceover_path else None
+    if _prebuilt_vo and _prebuilt_vo.exists() and _prebuilt_vo.stat().st_size > 8_000:
+        raw_mp3 = _prebuilt_vo
+        print(f"[audio_align] Using studio prebuilt voiceover: {raw_mp3.name} (zero robotic edge-tts!)", flush=True)
+    else:
+        if strict_agent_assets:
+            raise RuntimeError(
+                "CP24_EDGE_TTS_DISABLED: Robotic script TTS is permanently disabled in v17.44. "
+                "Generate studio humanized voiceover in the agent and pass payload.prebuilt_voiceover_drive_id for all F1-F7 Shorts."
+            )
+        raw_mp3 = synthesize_voiceover_raw(tts_text, wd / "vo_raw.mp3", voice=voice, rate=rate)
     trimmed_wav = trim_silences_first(raw_mp3, wd / "vo_trimmed.wav")
     timings = align_words_post_trim(trimmed_wav, display_script)
     return trimmed_wav, timings
