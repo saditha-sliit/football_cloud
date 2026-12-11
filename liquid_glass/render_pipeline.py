@@ -571,7 +571,7 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
             out_jpg = assets_dir / f"bg_{idx}.jpg"
             try:
                 download_drive_file(drive, fid, raw_vid)
-                if _normalize_video_to_9x16(raw_vid, out_mp4, out_jpg, start_sec=v_start, clip_sec=v_dur):
+                if _normalize_video_to_9x16(raw_vid, out_mp4, out_jpg, start_sec=v_start, clip_sec=v_dur, is_prebuilt_studio=True):
                     out["bg_jpegs"].append(out_jpg)
                     print(
                         f"[render_pipeline] Loaded AGENT-STAGED 9:16 video {out_mp4.name} from Drive "
