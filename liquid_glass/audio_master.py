@@ -377,22 +377,45 @@ def master_manifest_audio(
     filter_parts: List[str] = []
     mix_labels: List[str] = []
 
-    bgm_chain = f"[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume={manifest.bgm_gain_db}dB"
+    # Code Sync v17.51 (Directive v66 — Broadcast Dynamic Audio Balance):
+    # - Music-only sections (intro, pauses, outro) sit fuller (-12 dB base bed)
+    # - When VO + BGM play together, smooth sidechain ducking lowers BGM ~10-12 dB beneath voice
+    # - Smooth sine-curve fade-in (0.5s) and fade-out (1.8s) on BGM (for non-looping formats)
+    # - Dedicated balanced un-ducked SFX bus (-4 dB) + master limiter before 2-pass -14 LUFS
+    has_vo = bool(voiceover_wav and Path(voiceover_wav).exists())
+    # Lift overly quiet legacy bgm_gain_db (-22 dB) up to -12.5 dB base so music-only parts swell naturally,
+    # while sidechain compression handles the ducking when voiceover is active.
+    bgm_solo_db = max(float(manifest.bgm_gain_db), -12.5) if has_vo else max(float(manifest.bgm_gain_db), -10.0)
+    fade_out_dur = min(1.8, max(0.6, dur_s * 0.12))
+    fade_out_start = max(0.0, dur_s - fade_out_dur)
+
+    bgm_filters = [
+        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+        "highpass=f=35",
+        "equalizer=f=2400:t=q:w=1.4:g=-3.0",  # carve vocal pocket so BGM never muddies voiceover
+        f"volume={bgm_solo_db:.1f}dB",
+    ]
+    if not manifest.is_loop:
+        bgm_filters.append("afade=t=in:st=0:d=0.50:curve=qsin")
+        bgm_filters.append(f"afade=t=out:st={fade_out_start:.4f}:d={fade_out_dur:.4f}:curve=qsin")
     if manifest.bgm_mute_window_ms and len(manifest.bgm_mute_window_ms) == 2:
         ms0, ms1 = manifest.bgm_mute_window_ms
-        bgm_chain += f",volume=enable='between(t,{ms0/1000.0:.4f},{ms1/1000.0:.4f})':volume=0"
-    bgm_chain += "[bgm_base]"
-    filter_parts.append(bgm_chain)
+        bgm_filters.append(f"volume=enable='between(t,{ms0/1000.0:.4f},{ms1/1000.0:.4f})':volume=0")
+    filter_parts.append(f"[0:a]{','.join(bgm_filters)}[bgm_base]")
 
     input_idx = 1
-    if voiceover_wav and Path(voiceover_wav).exists():
+    if has_vo:
         cmd.extend(["-i", str(voiceover_wav)])
+        # Clean broadcast vocal chain: 80 Hz rumble cut + subtle presence + gentle leveling
         filter_parts.append(
             f"[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"adelay=50:all=1,apad=whole_dur={dur_s:.4f},atrim=0:{dur_s:.4f},asplit=2[vo_mix][vo_sc]"
+            f"highpass=f=80,equalizer=f=3000:t=q:w=1.2:g=1.8,"
+            f"acompressor=threshold=-18dB:ratio=2.5:attack=10:release=120:makeup=2.0,"
+            f"adelay=120:all=1,apad=whole_dur={dur_s:.4f},atrim=0:{dur_s:.4f},asplit=2[vo_mix][vo_sc]"
         )
+        # Smooth dynamic ducking: fast 25ms duck when VO enters, smooth 450ms swell back up in pauses/outro
         filter_parts.append(
-            "[bgm_base][vo_sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=500:makeup=1[bgm_ducked]"
+            "[bgm_base][vo_sc]sidechaincompress=threshold=0.018:ratio=7:attack=25:release=450:knee=4:makeup=1[bgm_ducked]"
         )
         mix_labels.extend(["[bgm_ducked]", "[vo_mix]"])
         input_idx += 1
@@ -403,7 +426,8 @@ def master_manifest_audio(
     if manifest.sfx_cues and any(not (ad / cue.sfx_file).exists() for cue in manifest.sfx_cues):
         generate_all_audio_assets(ad)
 
-    # Add millisecond-stamped SFX cues
+    # Add millisecond-stamped SFX cues onto a dedicated balanced un-ducked SFX bus
+    sfx_labels: List[str] = []
     for idx, cue in enumerate(manifest.sfx_cues):
         sfx_path = ad / cue.sfx_file
         if not sfx_path.exists():
@@ -414,13 +438,24 @@ def master_manifest_audio(
             f"[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"{cue.ffmpeg_adelay()}{lbl}"
         )
-        mix_labels.append(lbl)
+        sfx_labels.append(lbl)
         input_idx += 1
 
-    # Always disable amix normalization (normalize=0) so adding SFX never halves mix loudness
+    if sfx_labels:
+        if len(sfx_labels) == 1:
+            filter_parts.append(f"{sfx_labels[0]}highpass=f=60,volume=-4.0dB[sfx_bus]")
+        else:
+            filter_parts.append(
+                f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:duration=longest,"
+                f"highpass=f=60,volume=-4.0dB[sfx_bus]"
+            )
+        mix_labels.append("[sfx_bus]")
+
+    # Always disable amix normalization (normalize=0) + gentle master limiter before 2-pass -14 LUFS
     n_inputs = len(mix_labels)
     filter_parts.append(
         f"{''.join(mix_labels)}amix=inputs={n_inputs}:normalize=0:duration=first,"
+        f"alimiter=limit=0.95:attack=5:release=50,"
         f"atrim=0:{dur_s:.4f},asetpts=PTS-STARTPTS[mixed]"
     )
 
