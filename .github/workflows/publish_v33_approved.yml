@@ -1,25 +1,12 @@
-name: Lotus XI V33 Fast Publisher (Drive Array -> YouTube)
+name: Lotus XI V33 Stage 2 — Publish Approved
 
 on:
   workflow_dispatch:
     inputs:
       approve_slugs:
-        description: "Optional: comma-separated slugs to approve now, or 'ALL_REVIEW' (leave blank to publish items already marked 'approved'/'pending' in V33_PUBLISH_QUEUE.json)"
+        description: "Optional: comma-separated slugs to approve now (leave blank to publish items already marked 'approved' in V33_PUBLISH_QUEUE.json)"
         required: false
         default: ""
-      privacy_override:
-        description: "Override privacyStatus for this publish run"
-        type: choice
-        default: "keep_queue"
-        options:
-          - keep_queue
-          - private
-          - unlisted
-          - public
-      dry_run:
-        description: "Dry-run only (list matching Drive queue items without uploading to YouTube)"
-        type: boolean
-        default: false
 
 concurrency:
   group: lotus-xi-v33-publisher
@@ -50,7 +37,7 @@ jobs:
         run: |
           pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-oauthlib
 
-      - name: Sync Latest V33 Code, Manifests & Workflows from Drive (V33_CODE_SYNC)
+      - name: Sync Latest V33 Code & Workflows from Drive (V33_CODE_SYNC)
         id: drive_sync
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -67,7 +54,7 @@ jobs:
             --ref "${{ github.ref_name }}" \
             --inputs-json "$V33_INPUTS_JSON"
 
-      - name: Publish Approved V33 Shorts from Google Drive Queue
+      - name: Publish Approved V33 Shorts to YouTube (Public)
         if: steps.drive_sync.outputs.workflow_restarted != 'true'
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -79,14 +66,8 @@ jobs:
         run: |
           set -o pipefail
           {
-            DRY_FLAG=""
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
-              DRY_FLAG="--dry-run"
-            fi
             python3 -m liquid_glass.publish_queue \
-              --approve-slugs "${{ inputs.approve_slugs }}" \
-              --privacy-override "${{ inputs.privacy_override }}" \
-              $DRY_FLAG
+              --approve-slugs "${{ inputs.approve_slugs }}"
           } 2>&1 | tee /tmp/v33_stage2.log
 
       - name: Upload V33 Stage 2 Log to Google Drive (V33_LOGS)
