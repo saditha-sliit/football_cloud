@@ -1,133 +1,24 @@
-name: Lotus XI V25 Hybrid Clip-Bank & 8K Cinema Publisher
+name: Lotus XI V33 Stage 1 — Render for Review
 
 on:
-  # Primary Trigger: Google Apps Script (`lotus_xi_exact_slst_trigger.gs`) checks Drive for FREE
-  # on all video + clip-sync SLST windows and fires `workflow_dispatch` ONLY when work is waiting.
   workflow_dispatch:
     inputs:
-      use_test_flag:
-        description: 'Run newest TEST_FLAG engine (Private test)'
-        type: boolean
-        default: false
-      run_v33_liquid_glass:
-        description: 'Run V33 Liquid Glass HyperFrames Stage 1 (skips legacy V25 job)'
-        type: boolean
-        default: false
-      v33_manifest_path:
-        description: "V33 manifest path ('ALL_F3_F6' runs F3-F6, 'ALL_TESTS' runs F1-F6, or a single manifests/*.json path)"
+      max_items:
+        description: "Max pending V33 manifests to render from Drive per run"
         required: false
-        default: "ALL_TESTS"
-      v33_preview_only:
-        description: 'Stage 1 Drive Preview Queue only (0 YouTube quota; approve & publish in Stage 2)'
-        type: boolean
-        default: true
-      v33_private_only:
-        description: 'Force private_only visibility (for direct YT upload or default queue privacy)'
-        type: boolean
-        default: true
-  # Low-Frequency Backup Safety Net (2x/day only -> ~2 mins/day idle cost max):
+        default: "4"
   schedule:
     - cron: '15 11,23 * * *'
 
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_v33_liquid_glass == true) && 'lotus-xi-v33-preview' || 'lotus-xi-cloud-publisher' }}
+  group: lotus-xi-v33-review
   cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  render-and-publish:
-    if: github.event_name != 'workflow_dispatch' || inputs.run_v33_liquid_glass != true
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-
-    steps:
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Fast Pre-Check for Pending Manifests or Clip Queues (Zero Heavy Installs If Idle)
-        id: check_hub
-        env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
-          DAILY_VIDEOS_FOLDER_ID: ${{ secrets.DAILY_VIDEOS_FOLDER_ID }}
-          RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
-          CLIP_BANK_FOLDER_ID: ${{ secrets.CLIP_BANK_FOLDER_ID }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
-          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
-          YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-        run: |
-          pip install --no-cache-dir --quiet google-api-python-client google-auth google-auth-httplib2 google-auth-oauthlib Pillow
-          cat << 'EOF' > fetch_and_check.py
-          import os
-          import json
-          from google.oauth2 import service_account
-          from googleapiclient.discovery import build
-
-          sa = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
-          creds = service_account.Credentials.from_service_account_info(
-              sa, scopes=["https://www.googleapis.com/auth/drive"]
-          )
-          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-          hub_id = os.environ["VIRAL_HUB_FOLDER_ID"].strip()
-
-          q_py = f"'{hub_id}' in parents and name contains 'PERFECT_cloud_render_and_publish.py' and trashed = false"
-          res_py = drive.files().list(
-              q=q_py,
-              orderBy="modifiedTime desc",
-              pageSize=5,
-              fields="files(id, name, modifiedTime)"
-          ).execute()
-          files = res_py.get("files", [])
-          if not files:
-              raise RuntimeError("V22_2_PERFECT_cloud_render_and_publish.py not found in VIRAL_HUB_FOLDER_ID")
-          latest = files[0]
-          code = drive.files().get_media(fileId=latest["id"]).execute()
-          with open("V22_2_PERFECT_cloud_render_and_publish.py", "wb") as f:
-              f.write(code)
-          print(f"[Drive Sync] Downloaded newest renderer: {latest['name']} ({latest['id']}, modified={latest.get('modifiedTime')})")
-          EOF
-          python3 fetch_and_check.py
-          python3 V22_2_PERFECT_cloud_render_and_publish.py --check-only
-
-      - name: Install FFmpeg, Broadcast Fonts, TTS & Face-Reframing Dependencies (Only When Work Exists)
-        if: steps.check_hub.outputs.has_work == 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation fonts-freefont-ttf fonts-anton || true
-          pip install --no-cache-dir --quiet edge-tts yt-dlp requests opencv-python-headless
-          pip install mediapipe || true
-
-      - name: Sync Clip Bank & Render/Schedule Pending Queue (V25 Hybrid Max Quality)
-        if: steps.check_hub.outputs.has_work == 'true'
-        env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          VIRAL_HUB_FOLDER_ID: ${{ secrets.VIRAL_HUB_FOLDER_ID }}
-          DAILY_VIDEOS_FOLDER_ID: ${{ secrets.DAILY_VIDEOS_FOLDER_ID }}
-          RUN_STATUS_DOC_ID: ${{ secrets.RUN_STATUS_DOC_ID }}
-          CLIP_BANK_FOLDER_ID: ${{ secrets.CLIP_BANK_FOLDER_ID }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
-          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
-          YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          python3 V22_2_PERFECT_cloud_render_and_publish.py
-
-  render-v33-liquid-glass:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_v33_liquid_glass == true
+  render-v33-review:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -150,7 +41,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Sync Latest V33 Code, Manifests & Workflows from Drive (V33_CODE_SYNC)
+      - name: Sync Latest V33 Code & Workflows from Drive (V33_CODE_SYNC)
         id: drive_sync
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -188,6 +79,7 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-inter
           npm install
           pip install --no-cache-dir -r requirements_v33.txt
+          pip install --no-cache-dir -U --pre yt-dlp bgutil-ytdlp-pot-provider
           mkdir -p assets/fonts
           if [ ! -f assets/fonts/BarlowCondensed-Bold.ttf ]; then
             curl -fsSL "https://github.com/google/fonts/raw/main/ofl/barlowcondensed/BarlowCondensed-Bold.ttf" \
@@ -205,7 +97,7 @@ jobs:
             python3 -m liquid_glass.spring_baker
           } 2>&1 | tee /tmp/v33_stage1.log
 
-      - name: Render V33 Liquid Glass Shorts & Covers (Drive Preview or Direct YT)
+      - name: Render Pending V33 Shorts to Drive Review Queue (V33_REVIEW_QUEUE)
         if: steps.drive_sync.outputs.workflow_restarted != 'true'
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -214,51 +106,23 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
+          YT_PROXY_URL: ${{ secrets.YT_PROXY_URL }}
           GOOGLE_CLOUD_TTS_KEY: ${{ secrets.GOOGLE_CLOUD_TTS_KEY }}
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
         run: |
           set -o pipefail
           {
-            EXTRA_FLAGS=""
-            if [ "${{ inputs.v33_private_only }}" = "true" ]; then
-              EXTRA_FLAGS="$EXTRA_FLAGS --private-only"
-            fi
-            if [ "${{ inputs.v33_preview_only }}" = "true" ]; then
-              EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
-            fi
-            TARGET="${{ inputs.v33_manifest_path }}"
-            if [ "$TARGET" = "ALL_F3_F6" ]; then
-              for mf in \
-                manifests/TEST3_FORMAT3_AR_TACTICAL_LENS_YAMAL_BARCA.json \
-                manifests/TEST4_FORMAT4_MATCHDAY_TICKER_UCL_RACE.json \
-                manifests/TEST5_FORMAT5_SPLIT_GLASS_VERSUS_YAMAL_VINI.json \
-                manifests/TEST6_FORMAT6_FULLTIME_MOMENTUM_BARCA_BAYERN.json; do
-                echo "=== Rendering $mf ==="
-                python3 -m liquid_glass.render_pipeline --manifest "$mf" $EXTRA_FLAGS
-              done
-            elif [ "$TARGET" = "ALL_TESTS" ] || [ -z "$TARGET" ]; then
-              for mf in \
-                manifests/TEST1_FORMAT1_GLASS_BREAKING_HUD_HAALAND_BARCA.json \
-                manifests/TEST2_FORMAT2_LIQUID_QUOTE_VAULT_FLICK_CAMP_NOU.json \
-                manifests/TEST3_FORMAT3_AR_TACTICAL_LENS_YAMAL_BARCA.json \
-                manifests/TEST4_FORMAT4_MATCHDAY_TICKER_UCL_RACE.json \
-                manifests/TEST5_FORMAT5_SPLIT_GLASS_VERSUS_YAMAL_VINI.json \
-                manifests/TEST6_FORMAT6_FULLTIME_MOMENTUM_BARCA_BAYERN.json; do
-                echo "=== Rendering $mf ==="
-                python3 -m liquid_glass.render_pipeline --manifest "$mf" $EXTRA_FLAGS
-              done
-            else
-              python3 -m liquid_glass.render_pipeline \
-                --manifest "$TARGET" \
-                $EXTRA_FLAGS
-            fi
+            python3 -m liquid_glass.drive_live_runner \
+              --preview-only \
+              --max-items "${{ inputs.max_items || '4' }}"
           } 2>&1 | tee -a /tmp/v33_stage1.log
 
       - name: Upload V33 Rendered MP4s, Covers & QA Snapshots
         if: steps.drive_sync.outputs.workflow_restarted != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: lotus-xi-v33-preview-outputs
+          name: lotus-xi-v33-review-outputs
           path: |
             output/*.mp4
             output/covers/*
