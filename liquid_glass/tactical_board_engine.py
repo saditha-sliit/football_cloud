@@ -249,6 +249,56 @@ def _pill_width(label: str, min_w: int = 62, char_w: float = 8.0, pad: int = 18)
     return max(min_w, int(len(label) * char_w + pad))
 
 
+
+def _normalize_svg_path(val, fallback: str) -> str:
+    """Accept valid SVG path strings ('M ...') or list/tuple of [x, y] points."""
+    if isinstance(val, str):
+        s = val.strip()
+        if s and s[0] in ("M", "m"):
+            return s
+        return fallback
+    if isinstance(val, (list, tuple)) and len(val) >= 2:
+        pts = []
+        for pt in val:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    pts.append((int(round(float(pt[0]))), int(round(float(pt[1])))))
+                except (TypeError, ValueError):
+                    pass
+            elif isinstance(pt, dict) and "x" in pt and "y" in pt:
+                try:
+                    pts.append((int(round(float(pt["x"]))), int(round(float(pt["y"])))))
+                except (TypeError, ValueError):
+                    pass
+        if len(pts) == 2:
+            return f"M {pts[0][0]} {pts[0][1]} L {pts[1][0]} {pts[1][1]}"
+        if len(pts) == 3:
+            return f"M {pts[0][0]} {pts[0][1]} Q {pts[1][0]} {pts[1][1]} {pts[2][0]} {pts[2][1]}"
+        if len(pts) >= 4:
+            return f"M {pts[0][0]} {pts[0][1]} " + " ".join(f"L {x} {y}" for x, y in pts[1:])
+    return fallback
+
+
+def _parse_tactical_label(val, fallback: tuple) -> tuple:
+    """Parse lbl_1/lbl_2/lbl_3 from dict, [label, x, y], [x, y, label], or str."""
+    if isinstance(val, dict) and "x" in val and "y" in val:
+        return (int(val["x"]), int(val["y"]), str(val.get("label") or fallback[2])[:14].upper())
+    if isinstance(val, (list, tuple)) and len(val) == 3:
+        if isinstance(val[0], str):
+            try:
+                return (int(round(float(val[1]))), int(round(float(val[2]))), val[0].strip()[:14].upper() or fallback[2])
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(val[2], str):
+            try:
+                return (int(round(float(val[0]))), int(round(float(val[1]))), val[2].strip()[:14].upper() or fallback[2])
+            except (TypeError, ValueError):
+                pass
+    if isinstance(val, str) and val.strip():
+        return (fallback[0], fallback[1], val.strip()[:14].upper())
+    return fallback
+
+
 def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
     """Resolve a 100% story-specific, zero-overlap TacticalBoardSpec from any manifest."""
     p = manifest.payload or {}
@@ -477,6 +527,12 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
         for d in tb["defenders"][:6]:
             if isinstance(d, dict) and "x" in d and "y" in d:
                 parsed_defs.append((int(d["x"]), int(d["y"]), str(d.get("label") or "DF")[:6].upper()))
+            elif isinstance(d, (list, tuple)) and len(d) >= 2:
+                try:
+                    lbl = str(d[2])[:6].upper() if len(d) >= 3 and str(d[2]).strip() else "DF"
+                    parsed_defs.append((int(round(float(d[0]))), int(round(float(d[1]))), lbl))
+                except (TypeError, ValueError):
+                    pass
         if parsed_defs:
             defenders = parsed_defs
 
@@ -490,27 +546,12 @@ def resolve_tactical_board(manifest: TimelineManifest) -> TacticalBoardSpec:
         atk_text=atk_t,
         def_color=def_c,
         def_text=def_t,
-        decoy_path=str(tb.get("decoy_path") or cfg["decoy"]),
-        pass_path=str(tb.get("pass_path") or cfg["pass"]),
-        arc_path=str(tb.get("arc_path") or cfg["arc"]),
-        lbl_1=(
-            (int(tb["lbl_1"]["x"]), int(tb["lbl_1"]["y"]), str(tb["lbl_1"].get("label") or cfg["l1"][2])[:14].upper())
-            if isinstance(tb.get("lbl_1"), dict) and "x" in tb["lbl_1"] and "y" in tb["lbl_1"]
-            else (cfg["l1"][0], cfg["l1"][1], str(tb["lbl_1"])[:14].upper()) if isinstance(tb.get("lbl_1"), str) and tb.get("lbl_1").strip()
-            else cfg["l1"]
-        ),
-        lbl_2=(
-            (int(tb["lbl_2"]["x"]), int(tb["lbl_2"]["y"]), str(tb["lbl_2"].get("label") or cfg["l2"][2])[:14].upper())
-            if isinstance(tb.get("lbl_2"), dict) and "x" in tb["lbl_2"] and "y" in tb["lbl_2"]
-            else (cfg["l2"][0], cfg["l2"][1], str(tb["lbl_2"])[:14].upper()) if isinstance(tb.get("lbl_2"), str) and tb.get("lbl_2").strip()
-            else cfg["l2"]
-        ),
-        lbl_3=(
-            (int(tb["lbl_3"]["x"]), int(tb["lbl_3"]["y"]), str(tb["lbl_3"].get("label") or cfg["l3"][2])[:14].upper())
-            if isinstance(tb.get("lbl_3"), dict) and "x" in tb["lbl_3"] and "y" in tb["lbl_3"]
-            else (cfg["l3"][0], cfg["l3"][1], str(tb["lbl_3"])[:14].upper()) if isinstance(tb.get("lbl_3"), str) and tb.get("lbl_3").strip()
-            else cfg["l3"]
-        ),
+        decoy_path=_normalize_svg_path(tb.get("decoy_path"), cfg["decoy"]),
+        pass_path=_normalize_svg_path(tb.get("pass_path"), cfg["pass"]),
+        arc_path=_normalize_svg_path(tb.get("arc_path"), cfg["arc"]),
+        lbl_1=_parse_tactical_label(tb.get("lbl_1"), cfg["l1"]),
+        lbl_2=_parse_tactical_label(tb.get("lbl_2"), cfg["l2"]),
+        lbl_3=_parse_tactical_label(tb.get("lbl_3"), cfg["l3"]),
         target_xy=tuple(tb["target_xy"]) if isinstance(tb.get("target_xy"), (list, tuple)) and len(tb["target_xy"]) == 2 else cfg["target"],
         target_label=str(tb.get("target_label") or cfg["target_label"]).strip().upper()[:16],
         defenders=defenders,

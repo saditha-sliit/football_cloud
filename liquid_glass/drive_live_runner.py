@@ -261,7 +261,7 @@ def run_drive_live(
 
 
 def main() -> None:
-    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.57", flush=True)
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.58", flush=True)
     _append_stage1_summary("Lotus XI V33 Stage 1 Run (`v17.43`)", ["- **Shared QA Handoff Log**: [LOTUS_XI_SHARED_QA_HANDOFF_LOG](https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit)"])
     parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Runner (Stage 1 Review / Stage 2 Publish)")
     parser.add_argument("--preview-only", action="store_true", help="Stage 1 Review: render to Drive V33_REVIEW_QUEUE")
