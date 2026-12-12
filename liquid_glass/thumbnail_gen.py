@@ -86,7 +86,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         c_parts = [f"{c.get('value', '')} {c.get('label', '')}".strip() for c in chips[:2]]
         sub_telemetry = "  •  ".join(c_parts) if c_parts else "3D HALF-SPACE BREAKDOWN"
     elif fmt == "F4":
-        default_badge = "UCL TOP-8 RACE"
+        default_badge = str(p.get("cover_kicker") or p.get("header_title") or "LIVE TABLE RACE").strip().upper()
         rows = p.get("standings_rows") or []
         top3 = [f"#{r.get('pos','')} {r.get('club','')} {r.get('pts','')}PT" for r in rows[:3]]
         sub_telemetry = "  •  ".join(top3) if top3 else "LEAGUE PHASE LIVE TABLE"
@@ -112,7 +112,7 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         default_badge = "LOTUS XI"
         sub_telemetry = "FOOTBALL INTELLIGENCE"
 
-    cover_badge = str(p.get("cover_badge") or default_badge).strip()
+    cover_badge = str(p.get("cover_badge") or p.get("cover_kicker") or default_badge).strip()
     cover_headline = str(
         p.get("cover_headline")
         or p.get("hook_headline")
