@@ -180,50 +180,95 @@ def trim_silences_first(
     return out
 
 
-def align_words_post_trim(
-    trimmed_wav: str | Path,
-    display_script: str,
-    model_size: str = "base",
-) -> List[WordTiming]:
-    """Run faster-whisper (int8 CPU, zero PyTorch/CUDA bloat) strictly AFTER silenceremove."""
-    try:
-        from faster_whisper import WhisperModel
-
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
-        segments, _info = model.transcribe(
-            str(trimmed_wav),
-            vad_filter=True,
-            word_timestamps=True,
-            initial_prompt=(display_script or "")[:400] or None,
-        )
-        timings: List[WordTiming] = []
-        for seg in segments:
-            for w in (seg.words or []):
-                token = str(w.word).strip()
-                if not token:
-                    continue
-                s_ms = max(0, int(round(float(w.start) * 1000.0)))
-                e_ms = max(s_ms + 40, int(round(float(w.end) * 1000.0)))
-                timings.append(WordTiming(word=token, start_ms=s_ms, end_ms=e_ms))
-        if timings:
-            return _map_clean_display_words(timings, display_script)
-    except Exception as exc:
-        print(f"[audio_align] faster-whisper unavailable or failed ({exc}); using proportional post-trim fallback.")
-
-    # Deterministic proportional fallback using exact ffprobe duration of trimmed audio
-    dur_ms = probe_duration_ms(trimmed_wav)
+def _proportional_word_timings(display_script: str, dur_ms: int) -> List[WordTiming]:
+    """Deterministic proportional word timing fallback across exact trimmed audio duration (v17.57)."""
     words = [w for w in display_script.strip().split() if w]
     if not words:
         return []
     total_chars = sum(max(2, len(w)) for w in words)
     cursor = 50
-    avail_ms = max(500, dur_ms - 100)
+    avail_ms = max(500, int(dur_ms) - 100)
     fallback: List[WordTiming] = []
     for w in words:
         w_ms = max(80, int(round(avail_ms * (max(2, len(w)) / total_chars))))
         fallback.append(WordTiming(word=w, start_ms=cursor, end_ms=cursor + w_ms))
         cursor += w_ms
     return fallback
+
+
+def _whisper_timings_healthy(timings: List[WordTiming], display_script: str, dur_ms: int) -> tuple[bool, str]:
+    """v17.57 CP25_SPAN_HEALTH_GUARD: reject frozen/truncated Whisper spans before captions render."""
+    if not timings:
+        return False, "empty timings"
+    d_words = [w for w in display_script.strip().split() if w]
+    if len(d_words) >= 8 and len(timings) < max(4, int(0.45 * len(d_words))):
+        return False, f"word_count_low ({len(timings)}/{len(d_words)})"
+    max_word_ms = max((w.end_ms - w.start_ms) for w in timings)
+    if max_word_ms > 3000:
+        return False, f"frozen_word_span ({max_word_ms}ms > 3000ms)"
+    if timings[0].start_ms > 3500:
+        return False, f"late_start ({timings[0].start_ms}ms)"
+    for prev, nxt in zip(timings, timings[1:]):
+        gap = nxt.start_ms - prev.end_ms
+        if gap > 4000:
+            return False, f"frozen_gap ({gap}ms > 4000ms)"
+    if dur_ms >= 5000:
+        covered_ms = timings[-1].end_ms - timings[0].start_ms
+        if covered_ms < int(0.55 * dur_ms):
+            return False, f"low_coverage ({covered_ms}ms / {dur_ms}ms)"
+        tail_gap = dur_ms - timings[-1].end_ms
+        if tail_gap > max(4500, int(0.30 * dur_ms)):
+            return False, f"truncated_tail ({tail_gap}ms uncovered)"
+    return True, "ok"
+
+
+def align_words_post_trim(
+    trimmed_wav: str | Path,
+    display_script: str,
+    model_size: str = "base",
+) -> List[WordTiming]:
+    """Run faster-whisper (int8 CPU, zero PyTorch/CUDA bloat) strictly AFTER silenceremove (v17.57)."""
+    dur_ms = probe_duration_ms(trimmed_wav)
+    try:
+        from faster_whisper import WhisperModel
+
+        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        for use_vad in (True, False):
+            segments, _info = model.transcribe(
+                str(trimmed_wav),
+                vad_filter=use_vad,
+                word_timestamps=True,
+                initial_prompt=(display_script or "")[:400] or None,
+            )
+            timings: List[WordTiming] = []
+            for seg in segments:
+                for w in (seg.words or []):
+                    token = str(w.word).strip()
+                    if not token:
+                        continue
+                    s_ms = max(0, int(round(float(w.start) * 1000.0)))
+                    e_ms = max(s_ms + 40, int(round(float(w.end) * 1000.0)))
+                    timings.append(WordTiming(word=token, start_ms=s_ms, end_ms=e_ms))
+            ok, reason = _whisper_timings_healthy(timings, display_script, dur_ms)
+            if ok:
+                mapped = _map_clean_display_words(timings, display_script)
+                m_ok, m_reason = _whisper_timings_healthy(mapped, display_script, dur_ms)
+                if m_ok:
+                    return mapped
+                print(
+                    f"[audio_align] v17.57 CP25_SPAN_HEALTH_GUARD: mapped timings unhealthy ({m_reason}, vad={use_vad})",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[audio_align] v17.57 CP25_SPAN_HEALTH_GUARD: rejected Whisper pass ({reason}, vad={use_vad})",
+                    flush=True,
+                )
+        print("[audio_align] v17.57 CP25_SPAN_HEALTH_GUARD: using clean proportional fallback across full VO.", flush=True)
+    except Exception as exc:
+        print(f"[audio_align] faster-whisper unavailable or failed ({exc}); using proportional post-trim fallback.")
+
+    return _proportional_word_timings(display_script, dur_ms)
 
 
 def _map_clean_display_words(raw_timings: List[WordTiming], display_script: str) -> List[WordTiming]:
