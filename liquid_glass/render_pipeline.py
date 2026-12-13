@@ -1225,6 +1225,28 @@ def run_pipeline(
                 ),
             )
             manifest.word_timings = timings
+            # v17.61 VO_TAIL_PRESERVATION_GUARD: expand manifest.duration_ms so video/audio NEVER clip final VO words
+            try:
+                from .audio_align import probe_duration_ms
+                _vo_ms = int(probe_duration_ms(vo_wav))
+                _old_dur_ms = int(manifest.duration_ms)
+                _required_ms = min(59_500, _vo_ms + 120 + 750)
+                if _required_ms > _old_dur_ms:
+                    manifest.duration_ms = _required_ms
+                    if isinstance(manifest.payload, dict):
+                        manifest.payload["duration_sec"] = round(_required_ms / 1000.0, 2)
+                    # Extend end-anchored HUD elements so overlays stay on-screen through final VO words
+                    for _el in (manifest.elements or []):
+                        if getattr(_el, "end_ms", 0) >= (_old_dur_ms - 600):
+                            _el.end_ms = _required_ms
+                    print(
+                        f"[render_pipeline] v17.61 VO_TAIL_PRESERVATION_GUARD: expanded duration "
+                        f"{_old_dur_ms/1000.0:.2f}s -> {_required_ms/1000.0:.2f}s "
+                        f"(VO={_vo_ms/1000.0:.2f}s + 0.12s adelay + 0.75s tail)",
+                        flush=True,
+                    )
+            except Exception as _dur_exc:
+                print(f"[render_pipeline] VO duration expansion warning: {_dur_exc}", flush=True)
         else:
             words = str(manifest.payload["voiceover_script"]).split()
             cursor = 80
@@ -1237,6 +1259,12 @@ def run_pipeline(
 
     # 6. Compile HyperFrames index.html & generate multi-platform Liquid Glass covers
     index_html = compile_hyperframes_html(manifest, build_dir)
+    # v17.63 CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS: fail fast before HyperFrames render if any card slot or metric bar is blank
+    from .qa_guards import check_compiled_html_no_empty_cards
+    _cp27_ok, _cp27_issues = check_compiled_html_no_empty_cards(index_html)
+    if not _cp27_ok:
+        raise RuntimeError("CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS FAILED: " + "; ".join(_cp27_issues))
+    print("[render_pipeline] v17.63 CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS: PASS", flush=True)
     cover_meta = generate_multiplatform_covers(
         manifest=manifest,
         build_dir=build_dir,

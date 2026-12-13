@@ -219,6 +219,15 @@ def run_drive_live(
                         it["pinned_comment"] = str(raw_mf.get("pinned_comment") or payload.get("pinned_comment") or "")
                         it["notify_subscribers"] = bool(raw_mf.get("notify_subscribers", payload.get("notify_subscribers", False)))
                         it["playlist_id"] = str(raw_mf.get("playlist_id") or payload.get("playlist_id") or "")
+                        it["content_type"] = str(raw_mf.get("content_type") or payload.get("content_type") or "")
+                        it["match_kickoff_utc"] = str(raw_mf.get("match_kickoff_utc") or payload.get("match_kickoff_utc") or "")
+                        it["content_deadline_utc"] = str(raw_mf.get("content_deadline_utc") or payload.get("content_deadline_utc") or "")
+                        _pub_delay = raw_mf.get("publish_delay_minutes") if raw_mf.get("publish_delay_minutes") is not None else payload.get("publish_delay_minutes")
+                        if _pub_delay is not None and str(_pub_delay).strip() != "":
+                            try:
+                                it["publish_delay_minutes"] = max(5, min(10, int(_pub_delay)))
+                            except Exception:
+                                pass
                         _min_sp = raw_mf.get("min_spacing_minutes") or payload.get("min_spacing_minutes")
                         if _min_sp is not None and str(_min_sp).strip() != "":
                             try:
@@ -261,8 +270,8 @@ def run_drive_live(
 
 
 def main() -> None:
-    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.59", flush=True)
-    _append_stage1_summary("Lotus XI V33 Stage 1 Run (`v17.43`)", ["- **Shared QA Handoff Log**: [LOTUS_XI_SHARED_QA_HANDOFF_LOG](https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit)"])
+    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.63", flush=True)
+    _append_stage1_summary("Lotus XI V33 Stage 1 Run (`v17.63`)", ["- **Shared QA Handoff Log**: [LOTUS_XI_SHARED_QA_HANDOFF_LOG](https://docs.google.com/document/d/17k-MsoD2I3VFGp7i2TxqKt7oxGwwJHH0NorK7ogL40E/edit)"])
     parser = argparse.ArgumentParser(description="Lotus XI V33 Live Production Runner (Stage 1 Review / Stage 2 Publish)")
     parser.add_argument("--preview-only", action="store_true", help="Stage 1 Review: render to Drive V33_REVIEW_QUEUE")
     parser.add_argument("--max-items", type=int, default=4, help="Max pending manifests to process per run")

@@ -157,15 +157,19 @@ def trim_silences_first(
     out = Path(out_wav)
     out.parent.mkdir(parents=True, exist_ok=True)
     if preserve_natural_pauses:
+        # v17.61 VO_TAIL_PRESERVATION_GUARD: trim only leading dead air; add 250ms tail cushion so final syllables never clip
         af = (
             "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-48dB,"
-            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "apad=pad_dur=0.25"
         )
     else:
+        # v17.61 VO_TAIL_PRESERVATION_GUARD: softer stop threshold (-46dB / 0.25s) + 250ms tail cushion
         af = (
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:"
-            "stop_periods=-1:stop_duration=0.15:stop_threshold=-42dB,"
-            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-46dB:"
+            "stop_periods=-1:stop_duration=0.25:stop_threshold=-46dB,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "apad=pad_dur=0.25"
         )
     cmd = [
         "ffmpeg",

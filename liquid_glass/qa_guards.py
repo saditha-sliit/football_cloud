@@ -114,27 +114,131 @@ def enforce_notify_subscribers_cap(
     return recent_notified < max_per_24h
 
 
+def _resolve_content_deadline(item: Dict[str, Any]) -> Optional[datetime]:
+    """Resolve hard content expiry deadline (UTC) from content_deadline_utc or match_kickoff_utc."""
+    dl = _parse_iso(str(item.get("content_deadline_utc") or "").strip())
+    if dl:
+        return dl
+    ko = _parse_iso(str(item.get("match_kickoff_utc") or "").strip())
+    if ko:
+        ctype = str(item.get("content_type") or "").strip().lower()
+        if ctype in ("pre_match", "prematch", "preview", "match_preview"):
+            return ko - timedelta(minutes=30)
+        return ko
+    return None
+
+
+def check_temporal_freshness(
+    item: Dict[str, Any],
+    final_publish_at: str = "",
+    now_utc: Optional[datetime] = None,
+) -> Tuple[bool, Optional[str]]:
+    """CP26_TEMPORAL_FRESHNESS_GATE (v17.60 / Directive v72): block stale pre-match/time-sensitive uploads."""
+    now = now_utc or datetime.now(timezone.utc)
+    dl = _resolve_content_deadline(item)
+    if not dl:
+        return True, None
+    dl_iso = dl.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if now >= dl:
+        return False, f"CP26_EXPIRED_CONTENT: current UTC {now.strftime('%Y-%m-%dT%H:%M:%SZ')} >= content_deadline_utc {dl_iso}"
+    pub_dt = _parse_iso(str(final_publish_at or "").strip())
+    if pub_dt and pub_dt > dl:
+        return False, f"CP26_SCHEDULE_PAST_DEADLINE: publish_at {pub_dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} > content_deadline_utc {dl_iso}"
+    return True, None
+
+
+IMMEDIATE_CONTENT_TYPES = {"breaking_news", "breaking", "post_match", "transfer_breaking"}
+
+
+def is_immediate_publish_lane(item: Dict[str, Any]) -> bool:
+    """v17.61 (Directive v75): True for Lane 1 breaking news / post-match / explicit 5-10 min immediate publish."""
+    raw_pub = str(item.get("publish_at") or "").strip().upper()
+    if raw_pub in ("IMMEDIATE", "NOW", "BREAKING"):
+        return True
+    req_delay = item.get("publish_delay_minutes")
+    if req_delay is not None and str(req_delay).strip() != "":
+        return True
+    ctype = str(item.get("content_type") or "").strip().lower()
+    if ctype in IMMEDIATE_CONTENT_TYPES and not raw_pub:
+        return True
+    return False
+
+
+def resolve_immediate_publish_at(
+    item: Dict[str, Any],
+    now_utc: Optional[datetime] = None,
+) -> str:
+    """v17.61 (Directive v75): Schedule Lane 1 breaking news 5-10 min from now (default 7 min) for clean HD + thumbnail processing."""
+    now = now_utc or datetime.now(timezone.utc)
+    raw_delay = item.get("publish_delay_minutes")
+    delay_min = 7
+    if raw_delay is not None and str(raw_delay).strip() != "":
+        try:
+            delay_min = int(raw_delay)
+        except Exception:
+            delay_min = 7
+    delay_min = max(5, min(10, delay_min))
+    target = now + timedelta(minutes=delay_min)
+    return target.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def enforce_publish_spacing(
     queue_items: List[Dict[str, Any]],
     candidate_publish_at: str,
     min_gap_minutes: int = 60,
+    current_slug: str = "",
+    content_deadline_utc: str = "",
+    now_utc: Optional[datetime] = None,
+    is_immediate_lane: bool = False,
 ) -> str:
-    """Shift `candidate_publish_at` forward in `min_gap_minutes` increments if it collides with existing slots."""
+    """Shift `candidate_publish_at` only if it collides with OTHER published slots, respecting content_deadline_utc & Lane 1 5-10m cap."""
     cand_dt = _parse_iso(candidate_publish_at)
     if not cand_dt:
         return candidate_publish_at
 
+    now = now_utc or datetime.now(timezone.utc)
+    if is_immediate_lane:
+        # v17.61 (Directive v75): Lane 1 breaking news ALWAYS drops within 5-10 min — never pushed hours forward!
+        min_dt = now + timedelta(minutes=5)
+        max_dt = now + timedelta(minutes=10)
+        clamped = min(max(cand_dt, min_dt), max_dt)
+        return clamped.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     booked: List[datetime] = []
     for it in queue_items:
+        if current_slug and str(it.get("slug") or "") == current_slug:
+            continue
+        if str(it.get("status") or "").strip().lower() != "published":
+            continue
         dt = _parse_iso(str(it.get("publish_at") or it.get("published_at") or ""))
         if dt:
             booked.append(dt)
 
     min_gap = timedelta(minutes=min_gap_minutes)
-    while any(abs(cand_dt - b) < min_gap for b in booked):
-        cand_dt += min_gap
+    dl_dt = _parse_iso(content_deadline_utc) if content_deadline_utc else None
 
-    return cand_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # First try shifting forward in min_gap increments (unless that would cross content_deadline_utc)
+    shifted = cand_dt
+    while any(abs(shifted - b) < min_gap for b in booked):
+        shifted += min_gap
+        if dl_dt and shifted > dl_dt:
+            break
+
+    # If a deadline exists and forward shift crossed it, search for an earlier open slot >= now+15m and <= dl_dt
+    if dl_dt and shifted > dl_dt:
+        earliest = now + timedelta(minutes=15)
+        tight_gap = timedelta(minutes=min(60, min_gap_minutes))
+        probe = min(cand_dt, dl_dt)
+        found = None
+        while probe >= earliest:
+            if not any(abs(probe - b) < tight_gap for b in booked):
+                found = probe
+                break
+            probe -= timedelta(minutes=15)
+        if found is not None:
+            shifted = found
+
+    return shifted.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _title_tokens(title: str) -> set[str]:
@@ -264,3 +368,40 @@ def check_ffmpeg_freeze_tail(
         return True, {"passed": True, "code": "OK", "duration_sec": round(total_dur, 2)}
     except Exception as exc:
         return True, {"skipped": True, "reason": str(exc)}
+
+
+def check_compiled_html_no_empty_cards(html_path: str | Path) -> Tuple[bool, List[str]]:
+    """CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS (v17.63): fail fast before render if any glass card, header pill, tile, or metric bar is blank."""
+    p = Path(html_path)
+    if not p.exists():
+        return False, ["CP27_MISSING_HTML: compiled index.html not found"]
+    doc = p.read_text(encoding="utf-8", errors="ignore")
+    issues: List[str] = []
+
+    def _strip_tags(s: str) -> str:
+        return re.sub(r"<[^>]+>", "", s or "").strip()
+
+    # 1. Header pill middle title check (F1 header bar)
+    m_hdr = re.search(r'id="f1-header-inner".*?</span>\s*<span[^>]*>(.*?)</span>', doc, flags=re.S)
+    if m_hdr and not _strip_tags(m_hdr.group(1)):
+        issues.append("CP27_EMPTY_HEADER_TITLE: F1 header pill middle title is blank")
+
+    # 2. Tactical pitch card heading check
+    m_pitch = re.search(r'id="f1-pitch-inner"[^>]*>\s*<div[^>]*>(.*?)</div>', doc, flags=re.S)
+    if m_pitch and not _strip_tags(m_pitch.group(1)):
+        issues.append("CP27_EMPTY_TACTICAL_HEADING: F1 tactical card top heading is blank (creates empty glass gap)")
+
+    # 3. Unlabeled metric bars check (f1-bar-a / f1-bar-b)
+    for bar_id in ("f1-bar-a", "f1-bar-b"):
+        if f'id="{bar_id}"' in doc:
+            pat = rf'<div>\s*<div[^>]*>(.*?)</div>\s*<div[^>]*>\s*<div[^>]*id="{bar_id}"'
+            m_bar = re.search(pat, doc, flags=re.S)
+            if m_bar and not _strip_tags(m_bar.group(1)):
+                issues.append(f"CP27_UNLABELED_BAR: progress bar {bar_id} has empty label and value")
+
+    # 4. Empty dossier tiles check
+    for idx, m_tile in enumerate(re.finditer(r'class="f1-tile"[^>]*>(.*?)</div>\s*(?=<div class="f1-tile"|</div>)', doc, flags=re.S)):
+        if not _strip_tags(m_tile.group(1)):
+            issues.append(f"CP27_EMPTY_DOSSIER_TILE: f1-tile-{idx} has no text")
+
+    return (len(issues) == 0), issues

@@ -654,7 +654,15 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     left_cutout_url = html.escape(str(p.get("left_cutout", "")))
     right_cutout_url = html.escape(str(p.get("right_cutout", "")))
     header_pill = html.escape(str(p.get("status_pill") or p.get("kicker_pill") or p.get("badge_text") or "BREAKING"))
-    header_title = html.escape(str(p.get("header_title") or p.get("league_tag") or ""))
+    _tb_dict = p.get("tactical_board") if isinstance(p.get("tactical_board"), dict) else {}
+    _header_raw = (
+        p.get("header_title")
+        or p.get("league_tag")
+        or p.get("competition")
+        or p.get("club_tag")
+        or p.get("kicker_title")
+        or ""
+    )
     hook_headline = html.escape(str(p.get("hook_headline") or p.get("headline") or manifest.title))
     tiles = p.get("dossier_tiles", [])[:3]
     _story_blob = f"{manifest.slug} {manifest.title} {p.get('status_pill','')} {p.get('header_title','')} {p.get('story_mode','')}".lower()
@@ -676,11 +684,55 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     quote_text_raw = str(p.get("quote_text") or p.get("quote") or p.get("mid_quote") or p.get("impact_note") or p.get("key_insight") or p.get("subline") or _first_vo_sentence(manifest)).strip()
     quote_text = html.escape(quote_text_raw)
     quote_source = html.escape(str(p.get("quote_source") or p.get("source_attribution") or "LOTUS XI MATCH DESK"))
-    tactical_role = html.escape(str(p.get("tactical_role") or ""))
-    metric_a_lbl = html.escape(str(p.get("tactical_metric_a_label") or ""))
-    metric_a_val = html.escape(str(p.get("tactical_metric_a_val") or ""))
-    metric_b_lbl = html.escape(str(p.get("tactical_metric_b_label") or ""))
-    metric_b_val = html.escape(str(p.get("tactical_metric_b_val") or ""))
+    header_title = html.escape(str(_header_raw or ("TRANSFER WATCH" if _is_transfer else "MATCH DESK")).strip())
+    # v17.62 ZERO-EMPTY-CARD GUARD: always resolve tactical_role & metric bars from payload/tactical_board/dossier_tiles
+    _tact_role_raw = (
+        p.get("tactical_role")
+        or p.get("tactical_title")
+        or p.get("role_title")
+        or _tb_dict.get("role_title")
+        or _tb_dict.get("header_title")
+        or _tb_dict.get("title")
+        or ("TACTICAL FIT & ROLE" if _is_transfer else "TACTICAL BREAKDOWN")
+    )
+    tactical_role = html.escape(str(_tact_role_raw).strip())
+    _t_metrics = p.get("tactical_metrics") if isinstance(p.get("tactical_metrics"), list) else []
+    _tm0 = _t_metrics[0] if len(_t_metrics) > 0 and isinstance(_t_metrics[0], dict) else {}
+    _tm1 = _t_metrics[1] if len(_t_metrics) > 1 and isinstance(_t_metrics[1], dict) else {}
+    _dt0 = tiles[0] if len(tiles) > 0 and isinstance(tiles[0], dict) else {}
+    _dt1 = tiles[1] if len(tiles) > 1 and isinstance(tiles[1], dict) else {}
+    _ma_lbl = str(p.get("tactical_metric_a_label") or p.get("metric_a_label") or _tm0.get("label") or _dt0.get("label") or "").strip()
+    _ma_val = str(p.get("tactical_metric_a_val") or p.get("metric_a_val") or _tm0.get("value") or _tm0.get("val") or _dt0.get("metric") or "").strip()
+    _mb_lbl = str(p.get("tactical_metric_b_label") or p.get("metric_b_label") or _tm1.get("label") or _dt1.get("label") or "").strip()
+    _mb_val = str(p.get("tactical_metric_b_val") or p.get("metric_b_val") or _tm1.get("value") or _tm1.get("val") or _dt1.get("metric") or "").strip()
+    metric_a_lbl = html.escape(_ma_lbl)
+    metric_a_val = html.escape(_ma_val)
+    metric_b_lbl = html.escape(_mb_lbl)
+    metric_b_val = html.escape(_mb_val)
+    _has_tact_metrics = bool(_ma_lbl or _ma_val or _mb_lbl or _mb_val)
+    _bar_a_pct = max(20, min(100, int(p.get("tactical_metric_a_pct") or _tm0.get("pct") or 88)))
+    _bar_b_pct = max(20, min(100, int(p.get("tactical_metric_b_pct") or _tm1.get("pct") or 74)))
+    if _has_tact_metrics:
+        _tact_bars_html = f"""          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin-bottom:6px;">
+                <span style="color:#F1F5F9;">{metric_a_lbl}</span><span class="tabular" style="color:#34D399;">{metric_a_val}</span>
+              </div>
+              <div style="height:14px;background:rgba(255,255,255,0.14);border-radius:999px;overflow:hidden;">
+                <div id="f1-bar-a" style="width:0%;height:100%;background:#34D399;border-radius:999px;"></div>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin-bottom:6px;">
+                <span style="color:#F1F5F9;">{metric_b_lbl}</span><span class="tabular" style="color:#67E8F9;">{metric_b_val}</span>
+              </div>
+              <div style="height:14px;background:rgba(255,255,255,0.14);border-radius:999px;overflow:hidden;">
+                <div id="f1-bar-b" style="width:0%;height:100%;background:#67E8F9;border-radius:999px;"></div>
+              </div>
+            </div>
+          </div>"""
+    else:
+        _tact_bars_html = ""
     verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or p.get("verdict_cta") or p.get("cta_question") or "WHAT IS YOUR VERDICT?"))
     chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or p.get("left_option") or "YES"))
     chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or p.get("right_option") or "NO"))
@@ -816,24 +868,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f1-pitch-card" id="f1-pitch-inner">
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;text-transform:uppercase;">{tactical_role}</div>
 {f1_tactical_svg}
-          <div style="display:flex;flex-direction:column;gap:14px;">
-            <div>
-              <div style="display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin-bottom:6px;">
-                <span style="color:#F1F5F9;">{metric_a_lbl}</span><span class="tabular" style="color:#34D399;">{metric_a_val}</span>
-              </div>
-              <div style="height:14px;background:rgba(255,255,255,0.14);border-radius:999px;overflow:hidden;">
-                <div id="f1-bar-a" style="width:0%;height:100%;background:#34D399;border-radius:999px;"></div>
-              </div>
-            </div>
-            <div>
-              <div style="display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin-bottom:6px;">
-                <span style="color:#F1F5F9;">{metric_b_lbl}</span><span class="tabular" style="color:#67E8F9;">{metric_b_val}</span>
-              </div>
-              <div style="height:14px;background:rgba(255,255,255,0.14);border-radius:999px;overflow:hidden;">
-                <div id="f1-bar-b" style="width:0%;height:100%;background:#67E8F9;border-radius:999px;"></div>
-              </div>
-            </div>
-          </div>
+{_tact_bars_html}
         </div>
       </div>
 
@@ -892,8 +927,10 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.to(["#pitch-pass", "#pitch-lbl-rw"], {{ opacity: 0.96, duration: 0.480, ease: "power2.out" }}, 17.450);
     tl.to("#pitch-marker", {{ opacity: 1, duration: 0.18 }}, 17.750);
     tl.fromTo("#pitch-radar", {{ opacity: 0.9, attr: {{ r: 12 }} }}, {{ opacity: 0, attr: {{ r: 44 }}, duration: 0.600 }}, 17.750);
-    tl.to("#f1-bar-a", {{ width: "92%", duration: 1.0, ease: "power2.out" }}, 18.0);
-    tl.to("#f1-bar-b", {{ width: "70%", duration: 1.0, ease: "power2.out" }}, 18.0);
+    if (document.getElementById("f1-bar-a")) {{
+      tl.to("#f1-bar-a", {{ width: "{_bar_a_pct}%", duration: 1.0, ease: "power2.out" }}, 18.0);
+      tl.to("#f1-bar-b", {{ width: "{_bar_b_pct}%", duration: 1.0, ease: "power2.out" }}, 18.0);
+    }}
 
     tl.to(["#f1-beat4-wrap", "#f1-caption-wrap"], {{ opacity: 0, duration: 0.18 }}, 22.820);
     tl.to("#z3-hero", {{ opacity: 1.0, y: 0, scale: 1.04, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 23.0);

@@ -321,7 +321,28 @@ def master_manifest_audio(
     ad = Path(audio_assets_dir)
     wd = Path(work_dir)
     wd.mkdir(parents=True, exist_ok=True)
-    dur_s = manifest.duration_sec
+    dur_s = float(manifest.duration_sec)
+    # v17.61 VO_TAIL_PRESERVATION_GUARD: never allow atrim(0:dur_s) to slice off the end of voiceover speech
+    if voiceover_wav and Path(voiceover_wav).exists():
+        try:
+            _vo_probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", str(voiceover_wav),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            _vo_dur_s = float(_vo_probe.stdout.strip())
+            _safe_dur_s = min(59.5, round(_vo_dur_s + 0.12 + 0.65, 3))
+            if _safe_dur_s > dur_s:
+                print(
+                    f"[audio_master] v17.61 VO_TAIL_PRESERVATION_GUARD: extending audio dur_s "
+                    f"{dur_s:.2f}s -> {_safe_dur_s:.2f}s (VO={_vo_dur_s:.2f}s)",
+                    flush=True,
+                )
+                dur_s = _safe_dur_s
+        except Exception as _am_exc:
+            print(f"[audio_master] VO duration probe warning: {_am_exc}", flush=True)
 
     # Code Sync v17.45: Prefer agent-generated native studio BGM (Lyria) over synthesized fallback
     _custom_bgm = Path(str((manifest.payload or {}).get("prebuilt_bgm_path") or "")) if (manifest.payload or {}).get("prebuilt_bgm_path") else None

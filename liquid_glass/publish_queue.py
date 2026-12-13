@@ -44,7 +44,10 @@ from .qa_guards import (
     check_single_static_image_freeze,
     check_three_point_antidup,
     enforce_notify_subscribers_cap,
+    check_temporal_freshness,
     enforce_publish_spacing,
+    is_immediate_publish_lane,
+    resolve_immediate_publish_at,
 )
 
 DEFAULT_CHANNEL_ID = os.environ.get("YT_CHANNEL_ID", "UCgy83cmHxrm26zQDWK00P0w")
@@ -522,7 +525,26 @@ def run_publish_queue(
                     min_gap = 180 if is_long else 60
             else:
                 min_gap = 180 if is_long else 60
-            publish_at = enforce_publish_spacing(items, str(item.get("publish_at") or "").strip(), min_gap_minutes=min_gap)
+            _dl_raw = str(item.get("content_deadline_utc") or item.get("match_kickoff_utc") or "").strip()
+            _imm_lane = is_immediate_publish_lane(item)
+            _cand_pub = resolve_immediate_publish_at(item) if _imm_lane else str(item.get("publish_at") or "").strip()
+            if _imm_lane:
+                print(f"[publish_queue] v17.61 LANE-1 IMMEDIATE (5-10m): {slug} -> publish_at={_cand_pub}", flush=True)
+            publish_at = enforce_publish_spacing(
+                items,
+                _cand_pub,
+                min_gap_minutes=5 if _imm_lane else min_gap,
+                current_slug=slug,
+                content_deadline_utc=_dl_raw,
+                is_immediate_lane=_imm_lane,
+            )
+            # 1b. CP26 Temporal Freshness Gate (v17.60 / Directive v72): never publish stale pre-match/expired content
+            ok_fresh, fresh_reason = check_temporal_freshness(item, final_publish_at=publish_at)
+            if not ok_fresh:
+                print(f"[publish_queue] BLOCKED expired/past-deadline {slug}: {fresh_reason}")
+                item["status"] = "blocked_expired_content"
+                item["qa_note"] = fresh_reason
+                continue
             notify_flag = enforce_notify_subscribers_cap(items, requested_notify=bool(item.get("notify_subscribers", False)))
 
             # Build description + deduplicated Long-Form chapters if present
