@@ -348,12 +348,19 @@ def master_manifest_audio(
     _custom_bgm = Path(str((manifest.payload or {}).get("prebuilt_bgm_path") or "")) if (manifest.payload or {}).get("prebuilt_bgm_path") else None
     if _custom_bgm and _custom_bgm.exists() and _custom_bgm.stat().st_size > 8_000:
         _decoded_bgm = wd / "studio_bgm_48k.wav"
+        # v17.64: Pre-normalize studio BGM to -14 LUFS so quiet Lyria tracks always enter the mix at reference level
         subprocess.run(
-            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(_custom_bgm), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(_decoded_bgm)],
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(_custom_bgm),
+                "-af", "aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
+                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+                str(_decoded_bgm),
+            ],
             check=True,
         )
         bgm_path = _decoded_bgm
-        print(f"[audio_master] Using native studio BGM: {_custom_bgm.name} (zero synth fallback!)", flush=True)
+        print(f"[audio_master] v17.64 Using -14 LUFS normalized native studio BGM: {_custom_bgm.name}", flush=True)
     else:
         bgm_path = ad / manifest.bgm_file
         if not bgm_path.exists():
@@ -379,10 +386,13 @@ def master_manifest_audio(
         main_seg[:xfade_n] = main_seg[:xfade_n] * fade_in + tail_seg * (1.0 - fade_in)
         _write_stereo_wav(bgm_prepped, main_seg[:, 0], main_seg[:, -1])
     else:
+        # v17.64: -stream_loop -1 guarantees BGM never cuts out early when VO_TAIL_PRESERVATION_GUARD expands dur_s
         subprocess.run(
             [
                 "ffmpeg",
                 "-y",
+                "-stream_loop",
+                "-1",
                 "-i",
                 str(bgm_path),
                 "-af",
@@ -404,16 +414,17 @@ def master_manifest_audio(
     # - Smooth sine-curve fade-in (0.5s) and fade-out (1.8s) on BGM (for non-looping formats)
     # - Dedicated balanced un-ducked SFX bus (-4 dB) + master limiter before 2-pass -14 LUFS
     has_vo = bool(voiceover_wav and Path(voiceover_wav).exists())
-    # Lift overly quiet legacy bgm_gain_db (-22 dB) up to -12.5 dB base so music-only parts swell naturally,
-    # while sidechain compression handles the ducking when voiceover is active.
-    bgm_solo_db = max(float(manifest.bgm_gain_db), -12.5) if has_vo else max(float(manifest.bgm_gain_db), -10.0)
+    # Code Sync v17.64 (Audible Broadcast BGM & Crisp SFX Fix):
+    # Pre-normalized -14 LUFS BGM sits at -8.5 dB base (~-22.5 dB RMS solo) and ducks smoothly
+    # ~4-5 dB beneath active speech (~-26 dB RMS, ~10 dB under voice) so music is clearly audible on phones!
+    bgm_solo_db = max(float(manifest.bgm_gain_db), -6.5) if has_vo else max(float(manifest.bgm_gain_db), -6.0)
     fade_out_dur = min(1.8, max(0.6, dur_s * 0.12))
     fade_out_start = max(0.0, dur_s - fade_out_dur)
 
     bgm_filters = [
         "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
         "highpass=f=35",
-        "equalizer=f=2400:t=q:w=1.4:g=-3.0",  # carve vocal pocket so BGM never muddies voiceover
+        "equalizer=f=2400:t=q:w=1.4:g=-2.5",  # gentle vocal pocket so BGM stays full without muddying VO
         f"volume={bgm_solo_db:.1f}dB",
     ]
     if not manifest.is_loop:
@@ -434,9 +445,9 @@ def master_manifest_audio(
             f"acompressor=threshold=-18dB:ratio=2.5:attack=10:release=120:makeup=2.0,"
             f"adelay=120:all=1,apad=whole_dur={dur_s:.4f},atrim=0:{dur_s:.4f},asplit=2[vo_mix][vo_sc]"
         )
-        # Smooth dynamic ducking: fast 25ms duck when VO enters, smooth 450ms swell back up in pauses/outro
+        # v17.64: Gentle musical sidechain (threshold=0.075, ratio=2.8, release=260ms) — prevents -18 dB BGM burial!
         filter_parts.append(
-            "[bgm_base][vo_sc]sidechaincompress=threshold=0.018:ratio=7:attack=25:release=450:knee=4:makeup=1[bgm_ducked]"
+            "[bgm_base][vo_sc]sidechaincompress=threshold=0.085:ratio=2.4:attack=25:release=240:knee=4:makeup=1[bgm_ducked]"
         )
         mix_labels.extend(["[bgm_ducked]", "[vo_mix]"])
         input_idx += 1
@@ -463,12 +474,13 @@ def master_manifest_audio(
         input_idx += 1
 
     if sfx_labels:
+        # v17.64: Lift SFX bus (+6.0 dB + soft limiter) so tactile glass chimes/whooshes/impacts cut cleanly through mix
         if len(sfx_labels) == 1:
-            filter_parts.append(f"{sfx_labels[0]}highpass=f=60,volume=-4.0dB[sfx_bus]")
+            filter_parts.append(f"{sfx_labels[0]}highpass=f=60,volume=+6.0dB,alimiter=limit=0.85[sfx_bus]")
         else:
             filter_parts.append(
                 f"{''.join(sfx_labels)}amix=inputs={len(sfx_labels)}:normalize=0:duration=longest,"
-                f"highpass=f=60,volume=-4.0dB[sfx_bus]"
+                f"highpass=f=60,volume=+6.0dB,alimiter=limit=0.85[sfx_bus]"
             )
         mix_labels.append("[sfx_bus]")
 

@@ -1279,7 +1279,13 @@ def build_format7_timeline(raw: Dict[str, Any]) -> TimelineManifest:
         bgm_gain_db=float(clock["bgm_gain_db"]),
         bgm_mute_window_ms=(0, 0),
         elements=elements,
-        sfx_cues=[],
+        sfx_cues=[
+            SfxCue(at_ms=0, sfx_file="sub_riser.wav", volume_db=-10.0, label="f7_intro_riser"),
+            SfxCue(at_ms=150, sfx_file="glass_chime.wav", volume_db=-8.0, label="f7_title_chime"),
+            SfxCue(at_ms=int(dur_ms * 0.30), sfx_file="air_whoosh.wav", volume_db=-10.0, label="f7_act2_whoosh"),
+            SfxCue(at_ms=int(dur_ms * 0.62), sfx_file="air_whoosh.wav", volume_db=-10.0, label="f7_act3_whoosh"),
+            SfxCue(at_ms=int(dur_ms * 0.82), sfx_file="sub_drop.wav", volume_db=-8.0, label="f7_climax_drop"),
+        ],
         word_timings=[],
         payload=payload,
     )
