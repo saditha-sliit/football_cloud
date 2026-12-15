@@ -297,6 +297,7 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     telemetry_html = html.escape(raw_telemetry.upper())
     _vstamp = str(p.get("verdict_stamp") or "").strip()
     cover_stamp_html = f'<div class="cover-verdict-stamp">{html.escape(_vstamp)}</div>' if _vstamp else ""
+    hero_badge_html = "" if _vstamp else f'<span class="hero-badge">{hero_badge}</span>' 
     _tstyle = str(p.get("thumbnail_style") or ("sportsclaus_poster" if _vstamp else "classic_glass")).strip().lower()
     cover_lx_html = '<div class="cover-lx-monogram">LX</div>' if _tstyle == "sportsclaus_poster" else ""
     bg_inset = "0" if has_nb3_art else "-18px"
@@ -400,13 +401,16 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
         drop-shadow(0 0 42px rgba(56,189,248,0.32))
         drop-shadow(0 30px 58px rgba(0,0,0,0.92));
     }}
+    .hero-stack {{
+      width:100%; display:flex; flex-direction:column; align-items:center; gap:14px;
+    }}
     .cover-verdict-stamp {{
-      position:absolute; left:140px; top:1040px; width:800px; text-align:center; z-index:6;
-      padding:10px 26px; border:5px solid #EF4444; border-radius:14px;
-      background:rgba(127,29,29,0.88); color:#FEF2F2;
-      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:48px;
+      position:relative; width:auto; max-width:820px; text-align:center; z-index:6;
+      padding:10px 32px; border:5px solid #EF4444; border-radius:14px;
+      background:rgba(127,29,29,0.92); color:#FEF2F2;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:46px;
       letter-spacing:0.12em; text-transform:uppercase;
-      box-shadow:0 14px 36px rgba(0,0,0,0.65); transform:rotate(-4deg);
+      box-shadow:0 14px 36px rgba(0,0,0,0.65); transform:rotate(-3deg);
     }}
     .cover-lx-monogram {{
       position:absolute; right:52px; top:112px; width:68px; height:68px; border-radius:16px; z-index:6;
@@ -525,7 +529,6 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     <div class="z2-grid-hud"></div>
     {z3_cutout_html}
     {cover_lx_html}
-    {cover_stamp_html}
     <div class="cover-safe-box">
       <div class="top-bar">
         <div class="pill-wrap">
@@ -534,12 +537,15 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
         </div>
         <span class="brand">LOTUS XI</span>
       </div>
-      <div class="hero-card">
-        <div class="hero-accent-bar"></div>
-        <div class="hero-sheen"></div>
-        <span class="hero-badge">{hero_badge}</span>
-        <div class="hero-title">{headline_html}</div>
-        <div class="telemetry-strip">{telemetry_html}</div>
+      <div class="hero-stack">
+        {cover_stamp_html}
+        <div class="hero-card">
+          <div class="hero-accent-bar"></div>
+          <div class="hero-sheen"></div>
+          {hero_badge_html}
+          <div class="hero-title">{headline_html}</div>
+          <div class="telemetry-strip">{telemetry_html}</div>
+        </div>
       </div>
     </div>
   </div>
