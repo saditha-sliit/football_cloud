@@ -88,6 +88,13 @@ FORMAT_CLOCK_REGISTRY: Dict[str, Dict[str, Any]] = {
         "bgm_file": "bgm_120bpm_stadium.wav",
         "bgm_gain_db": -22.0,
     },
+    "CUSTOM": {
+        "name": "Lotus XI Custom Bespoke Canvas",
+        "duration_ms": 32000,
+        "bpm": 108.0,
+        "bgm_file": "lotus_tense_pulse.wav",
+        "bgm_gain_db": -12.5,
+    },
     "F7": {
         "name": "Liquid Cinema Story Mode",
         "duration_ms": 32000,
@@ -1141,7 +1148,7 @@ def _normalize_raw_manifest_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
     # 1. format alias -> format_id
     if not str(norm.get("format_id") or "").strip():
         alt_fmt = str(norm.get("format") or "").strip().upper()
-        if alt_fmt in ("F1", "F2", "F3", "F4", "F5", "F6", "F7"):
+        if alt_fmt in ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "CUSTOM"):
             norm["format_id"] = alt_fmt
 
     # 2. narration_script alias -> narration
@@ -1291,11 +1298,63 @@ def build_format7_timeline(raw: Dict[str, Any]) -> TimelineManifest:
     )
 
 
+def build_custom_timeline(raw: Dict[str, Any]) -> TimelineManifest:
+    """v17.72 (Directive v88): First-class CUSTOM-ONLY builder — zero fixed template constraints.
+    Accepts any duration (12s-59s), any image count (1-20), custom CSS/HTML/SVG/GSAP,
+    custom SFX cues, custom music, and custom caption styling decided autonomously per video.
+    """
+    clock = FORMAT_CLOCK_REGISTRY["CUSTOM"]
+    payload = dict(raw.get("payload") or {})
+    dur_ms = int(raw.get("duration_ms") or (float(raw.get("duration_sec") or payload.get("duration_sec") or 32.0) * 1000))
+    dur_ms = max(5000, min(180000, dur_ms))
+    headline = str(payload.get("hook_headline") or payload.get("headline") or raw.get("title") or "LOTUS XI").strip()
+
+    # Optional custom SFX cues from manifest payload, else crisp balanced default cues
+    raw_sfx = payload.get("custom_sfx_cues") or raw.get("sfx_cues") or []
+    sfx_cues: List[SfxCue] = []
+    for idx, sc in enumerate(raw_sfx):
+        if isinstance(sc, dict) and sc.get("sfx_file"):
+            sfx_cues.append(SfxCue(
+                at_ms=max(0, min(dur_ms - 100, int(sc.get("at_ms", 0)))),
+                sfx_file=str(sc["sfx_file"]),
+                volume_db=float(sc.get("volume_db", -8.0)),
+                label=str(sc.get("label") or f"custom_sfx_{idx+1}"),
+            ))
+    if not sfx_cues:
+        sfx_cues = [
+            SfxCue(at_ms=0, sfx_file="sub_riser.wav", volume_db=-9.0, label="custom_intro_riser"),
+            SfxCue(at_ms=150, sfx_file="glass_chime.wav", volume_db=-8.0, label="custom_hook_hit"),
+            SfxCue(at_ms=int(dur_ms * 0.35), sfx_file="air_whoosh.wav", volume_db=-9.5, label="custom_mid_whoosh"),
+            SfxCue(at_ms=int(dur_ms * 0.72), sfx_file="sub_drop.wav", volume_db=-8.0, label="custom_climax_drop"),
+        ]
+
+    return TimelineManifest(
+        slug=str(raw.get("slug") or "v33_custom"),
+        format_id="CUSTOM",
+        title=str(raw.get("title") or headline),
+        description=str(raw.get("description") or ""),
+        duration_ms=dur_ms,
+        fps=int(raw.get("fps") or 30),
+        bpm=float(raw.get("bpm") or payload.get("bpm") or clock["bpm"]),
+        is_loop=bool(raw.get("is_loop", False)),
+        voiced=True,
+        private_only=bool(raw.get("private_only", False)),
+        bgm_file=str(raw.get("bgm_file") or payload.get("bgm_file") or clock["bgm_file"]),
+        bgm_gain_db=float(raw.get("bgm_gain_db") or payload.get("bgm_gain_db") or clock["bgm_gain_db"]),
+        bgm_mute_window_ms=(0, 0),
+        elements=[],
+        sfx_cues=sfx_cues,
+        word_timings=[],
+        payload=payload,
+    )
+
+
 def build_timeline_from_raw(raw: Dict[str, Any]) -> TimelineManifest:
-    """Dispatch raw manifest dict to the locked format builder (F1..F6)."""
+    """Dispatch raw manifest dict to CUSTOM or legacy F1..F7 format builder."""
     norm = _normalize_raw_manifest_aliases(raw)
-    fmt = str(norm.get("format_id", "F1")).upper()
+    fmt = str(norm.get("format_id", "CUSTOM")).upper()
     builders = {
+        "CUSTOM": build_custom_timeline,
         "F1": build_format1_timeline,
         "F2": build_format2_timeline,
         "F3": build_format3_timeline,

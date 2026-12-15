@@ -1649,7 +1649,10 @@ def _run_rembg_model(img: Image.Image, model_name: str) -> Image.Image:
     if session is None:
         session = new_session(model_name)
         _REMBG_SESSIONS[model_name] = session
-    return remove(img, session=session)
+    try:
+        return remove(img, session=session, post_process_mask=True)
+    except TypeError:
+        return remove(img, session=session)
 
 
 def _sharpen_cutout_rgba(cutout: Image.Image) -> Image.Image:
@@ -1659,7 +1662,11 @@ def _sharpen_cutout_rgba(cutout: Image.Image) -> Image.Image:
     rgba = cutout.convert("RGBA")
     arr = np.asarray(rgba, dtype=np.uint8).copy()
     alpha = arr[:, :, 3]
-    # Clean semi-transparent halo noise so CSS drop-shadow never creates a dark cloud
+    # CP30 (v17.69): Tighten semi-transparent halo/fringe around hands, fingers & limbs
+    # Eliminates ghostly/blurry mid-alpha edges while keeping crisp 1-2px anti-aliasing
+    alpha_f = alpha.astype(np.float32)
+    alpha_f = np.clip((alpha_f - 44.0) * (255.0 / (215.0 - 44.0)), 0.0, 255.0)
+    alpha = alpha_f.astype(np.uint8)
     alpha[alpha < 24] = 0
     arr[:, :, 3] = alpha
 
@@ -1729,8 +1736,11 @@ def matte_subject_birefnet(in_image: str | Path, out_png: str | Path, timeout_se
     img = Image.open(in_image).convert("RGBA")
     img.thumbnail((960, 1080), Image.Resampling.LANCZOS)
 
+    # CP30 (v17.69): Prefer u2net_human_seg first so dark-sleeved outstretched arms & hands are preserved
+    human_timeout = max(timeout_sec, 75) if "u2net_human_seg" not in _REMBG_SESSIONS else timeout_sec
     isnet_timeout = max(timeout_sec, 95) if "isnet-general-use" not in _REMBG_SESSIONS else timeout_sec
-    for model_name, t_limit in (("isnet-general-use", isnet_timeout), ("u2net", 50)):
+    model_order = (("u2net_human_seg", human_timeout), ("isnet-general-use", isnet_timeout), ("u2net", 50))
+    for model_name, t_limit in model_order:
         t0 = time.monotonic()
         pool = ThreadPoolExecutor(max_workers=1)
         try:
@@ -1927,3 +1937,75 @@ def verify_sharp_solo_front_cutout(cutout_path: Path, min_sharpness: float = 28.
         return True, "ok_sharp_solo"
     except Exception as exc:
         return True, f"skip_err:{exc}"
+
+
+def validate_cutout_cp30(cutout_path: str | Path) -> Tuple[bool, str]:
+    """CP30 (v17.69 / Directive v83): Automated player cutout limb, hand & edge sharpness gate.
+    Detects:
+      1. Blurry/ghostly semi-transparent alpha fringe around hands & limbs.
+      2. Abrupt side-border limb truncation (arms/hands chopped flat at left/right edge).
+      3. Low interior foreground sharpness (motion-blurred hands/face).
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+    except Exception:
+        return True, "cp30_ok_no_numpy"
+
+    p = Path(cutout_path)
+    if not p.exists():
+        return False, "cp30_missing_file"
+
+    try:
+        im = Image.open(p).convert("RGBA")
+        arr = np.asarray(im, dtype=np.float32)
+        alpha = arr[:, :, 3]
+        h, w = alpha.shape
+
+        visible = alpha > 16
+        vis_count = int(visible.sum())
+        if vis_count < max(400, int(h * w * 0.04)):
+            return False, f"cp30_tiny_cutout ({vis_count} px)"
+
+        # CP31 (v17.70): Reject shredded horizontal slivers (e.g., stadium/scene photos shredded by rembg)
+        ys_v, xs_v = np.where(visible)
+        bb_h = int(ys_v.max()) - int(ys_v.min()) + 1
+        bb_w = int(xs_v.max()) - int(xs_v.min()) + 1
+        aspect_wh = bb_w / max(1, bb_h)
+        if aspect_wh > 2.15 or (bb_h / max(1, h)) < 0.25:
+            return False, f"cp31_shredded_scene_sliver (aspect_wh={aspect_wh:.2f}, bb_h={bb_h}/{h})"
+
+        # 1. Blurry/feathered mid-alpha fringe ratio (catches fuzzy hands/arms)
+        mid_alpha = (alpha >= 32) & (alpha <= 200)
+        mid_ratio = float(mid_alpha.sum()) / max(1, vis_count)
+        if mid_ratio > 0.26:
+            return False, f"cp30_blurry_alpha_fringe (mid_ratio={mid_ratio:.2f} > 0.26)"
+
+        # 2. Side-border limb truncation check in torso/arm vertical band (22%..72% height)
+        y0, y1 = int(h * 0.22), int(h * 0.72)
+        band_h = max(1, y1 - y0)
+        solid = alpha > 180
+        left_edge_touch = float(solid[y0:y1, :min(3, w)].any(axis=1).sum()) / band_h
+        right_edge_touch = float(solid[y0:y1, max(0, w - 3):].any(axis=1).sum()) / band_h
+        if left_edge_touch > 0.34 or right_edge_touch > 0.34:
+            return False, (
+                f"cp30_side_limb_clip (left={left_edge_touch:.2f}, right={right_edge_touch:.2f})"
+            )
+
+        # 3. Foreground focus sharpness (Laplacian variance inside solid alpha > 200)
+        fg = alpha > 200
+        gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+        lap = (
+            -4.0 * gray[1:-1, 1:-1]
+            + gray[:-2, 1:-1] + gray[2:, 1:-1]
+            + gray[1:-1, :-2] + gray[1:-1, 2:]
+        )
+        fg_inner = fg[1:-1, 1:-1] & fg[:-2, 1:-1] & fg[2:, 1:-1] & fg[1:-1, :-2] & fg[1:-1, 2:]
+        if int(fg_inner.sum()) > 100:
+            lap_var = float(np.var(lap[fg_inner]))
+            if lap_var < 16.0:
+                return False, f"cp30_blurry_subject (lap_var={lap_var:.1f} < 16.0)"
+
+        return True, f"cp30_pass (mid={mid_ratio:.2f}, L={left_edge_touch:.2f}, R={right_edge_touch:.2f})"
+    except Exception as exc:
+        return True, f"cp30_skip_err:{exc}"

@@ -56,6 +56,7 @@ from .rights_matting import (
     search_recent_character_candidates,
     search_wikimedia_editorial_candidates,
     search_wikimedia_editorial_photo,
+    validate_cutout_cp30,
     verify_sharp_solo_front_cutout,
 )
 from .thumbnail_gen import generate_multiplatform_covers
@@ -499,9 +500,26 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
     assets_dir.mkdir(parents=True, exist_ok=True)
     from PIL import Image as _PILImage, ImageOps as _ImageOps
 
+    # v17.70 (Directive v85): Map per-hero preserve_full_frame flags so scene/story photos are never rembg-shredded
+    _full_frame_fids: set[str] = set()
+    _global_full_frame = bool(
+        manifest.payload.get("full_frame_heroes")
+        or manifest.payload.get("full_frame_editorial")
+        or (str(manifest.format_id or "").upper() == "F7" and manifest.payload.get("story_full_frame_photos", True))
+    )
+    for _hs in (manifest.payload.get("prebuilt_hero_sequence") or []):
+        if isinstance(_hs, dict):
+            _hfid = str(_hs.get("drive_id") or "").strip()
+            if _hfid and (
+                _hs.get("preserve_full_frame")
+                or str(_hs.get("cutout_mode") or "").lower() in ("full_frame", "editorial", "none")
+                or any(k in str(_hs.get("subject") or _hs.get("label") or "").lower() for k in ("stadium", "etihad", "anfield", "bernabeu", "camp nou", "old trafford", "crowd", "pitch", "tunnel", "trophy"))
+            ):
+                _full_frame_fids.add(_hfid)
+
     def _fetch_cutout_list(file_ids: list[str], prefix: str) -> list[Path]:
         saved: list[Path] = []
-        for idx, fid in enumerate(file_ids[:5], start=1):
+        for idx, fid in enumerate(file_ids, start=1):
             fid = str(fid).strip()
             if not fid:
                 continue
@@ -517,10 +535,22 @@ def _download_prebuilt_drive_assets(manifest: TimelineManifest, project_dir: Pat
                         has_alpha = True
                 if has_alpha:
                     im.save(dest_png, format="PNG")
+                elif _global_full_frame or (fid in _full_frame_fids):
+                    im_rgb = im.convert("RGBA")
+                    im_rgb.thumbnail((1080, 1280), _PILImage.Resampling.LANCZOS)
+                    im_rgb.save(dest_png, format="PNG")
+                    print(f"[CP31_FULL_FRAME] Preserved full editorial photo {dest_png.name} without rembg shredding ({fid})", flush=True)
                 else:
                     matte_subject_birefnet(raw_tmp, dest_png)
                 raw_tmp.unlink(missing_ok=True)
                 if dest_png.exists() and dest_png.stat().st_size > 2000:
+                    if not (_global_full_frame or (fid in _full_frame_fids)):
+                        cp30_ok, cp30_msg = validate_cutout_cp30(dest_png)
+                        print(f"[CP30_CUTOUT_QA] {dest_png.name}: {'PASS' if cp30_ok else 'WARN'} ({cp30_msg})", flush=True)
+                        if (not cp30_ok) and ("cp31_shredded_scene_sliver" in cp30_msg):
+                            print(f"[CP31_GUARD] Dropped shredded scene sliver {dest_png.name} ({cp30_msg}) to prevent floating artifact.", flush=True)
+                            dest_png.unlink(missing_ok=True)
+                            continue
                     saved.append(dest_png)
                     print(f"[render_pipeline] Loaded AGENT-GENERATED {dest_png.name} from Drive ({fid})", flush=True)
             except Exception as exc:

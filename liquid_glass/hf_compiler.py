@@ -680,7 +680,33 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     meter_banner_title = html.escape(str(p.get("meter_label") or ("TRANSFER CERTAINTY LADDER" if _is_transfer else "MATCH IMPACT METER")))
     meter_steps = p.get("meter_steps") or (["RUMOR", "REPORTED", "AGREED", "OFFICIAL"] if _is_transfer else ["BUILD-UP", "MOMENTUM", "DECISIVE", "FULL-TIME"])
     meter_steps_html = "".join(f"<span>{html.escape(str(s).upper())}</span>" for s in meter_steps[:4])
-    f1_tactical_svg = render_f1_tactical_svg(manifest)
+    _f1_mode_low = str(p.get("f1_mode") or "match").strip().lower()
+    _hide_tactical = (
+        p.get("show_tactical_board") is False
+        or _f1_mode_low in ("transfer", "rumor", "rumour", "contract", "legal", "news", "breaking", "drama", "editorial")
+    )
+    if _hide_tactical:
+        _deal_rows = p.get("transfer_highlights") or p.get("story_highlights") or p.get("dossier_tiles") or []
+        _hl_items = []
+        for _dr in _deal_rows[:3]:
+            if isinstance(_dr, dict):
+                _dl = html.escape(str(_dr.get("label") or _dr.get("title") or "").upper()[:22])
+                _dv = html.escape(str(_dr.get("metric") or _dr.get("value") or _dr.get("val") or "")[:24])
+                if _dl or _dv:
+                    _hl_items.append(
+                        f'<div style="flex:1;min-width:0;padding:16px 14px;border-radius:16px;'
+                        f'background:rgba(15,23,42,0.58);border:1px solid rgba(103,232,249,0.28);text-align:center;">'
+                        f'<div style="font-size:16px;font-weight:700;letter-spacing:0.08em;color:#67E8F9;text-transform:uppercase;">{_dl}</div>'
+                        f'<div style="font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:40px;font-weight:800;color:#FFFFFF;margin-top:6px;">{_dv}</div>'
+                        f'</div>'
+                    )
+        f1_tactical_svg = (
+            '<div id="f1-transfer-spotlight" style="display:flex;gap:14px;width:100%;margin:10px 0 8px 0;">'
+            + "".join(_hl_items)
+            + '</div>'
+        ) if _hl_items else ""
+    else:
+        f1_tactical_svg = render_f1_tactical_svg(manifest)
     _cs_raw = p.get("certainty_stage", 1)
     if isinstance(_cs_raw, (int, float)):
         certainty_stage = int(_cs_raw)
@@ -2024,13 +2050,15 @@ def _compile_format7_html(manifest: TimelineManifest) -> str:
     scene_imgs = []
     scene_js_lines = []
     if show_cutout_heroes:
-        n_h = max(1, min(5, len(hero_seq)))
-        for idx_h, h_item in enumerate(hero_seq[:5], start=1):
+        n_h = max(1, min(8, len(hero_seq)))
+        for idx_h, h_item in enumerate(hero_seq[:8], start=1):
             hs = float(h_item.get("start_sec", (idx_h - 1) * (dur / n_h)))
             he = float(h_item.get("end_sec", idx_h * (dur / n_h)))
+            _dur_h = max(1.2, he - hs)
             scene_imgs.append(f'<img id="f7-scene-{idx_h}" class="story-scene" src="assets/hero_{idx_h}.png" alt="" />')
-            scene_js_lines.append(f'tl.set("#f7-scene-{idx_h}", {{ opacity: 0 }}, 0);')
-            scene_js_lines.append(f'tl.to("#f7-scene-{idx_h}", {{ opacity: 1, scale: 1.03, duration: 0.45, ease: "power2.out" }}, {hs:.2f});')
+            scene_js_lines.append(f'tl.set("#f7-scene-{idx_h}", {{ opacity: 0, scale: 1.0 }}, 0);')
+            scene_js_lines.append(f'tl.to("#f7-scene-{idx_h}", {{ opacity: 1, duration: 0.42, ease: "power2.out" }}, {hs:.2f});')
+            scene_js_lines.append(f'tl.to("#f7-scene-{idx_h}", {{ scale: 1.06, duration: {_dur_h:.2f}, ease: "none" }}, {hs:.2f});')
             if idx_h < n_h:
                 scene_js_lines.append(f'tl.to("#f7-scene-{idx_h}", {{ opacity: 0, duration: 0.35, ease: "power2.in" }}, {max(hs + 0.5, he - 0.35):.2f});')
 
@@ -2071,7 +2099,7 @@ def _compile_format7_html(manifest: TimelineManifest) -> str:
   .stage {{ position: relative; width: 1080px; height: 1920px; overflow: hidden; }}
   .z1-layer, .z1-vid {{ position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; filter: brightness(0.76) contrast(1.06) saturate(1.12); z-index: 1; }}
   .scrim {{ position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11,17,32,0.52) 0%, rgba(11,17,32,0.08) 32%, rgba(11,17,32,0.22) 58%, rgba(11,17,32,0.88) 82%, rgba(11,17,32,0.96) 100%); z-index: 2; }}
-  .story-scene {{ position: absolute; left: 50%; top: 240px; transform: translateX(-50%); width: 880px; height: 860px; object-fit: contain; opacity: 0; filter: drop-shadow(0 24px 48px rgba(0,0,0,0.65)); z-index: 3; }}
+  .story-scene {{ position: absolute; left: 50%; top: 210px; transform: translateX(-50%); width: 940px; height: 920px; object-fit: cover; border-radius: 28px; border: 1.5px solid rgba(255,255,255,0.22); box-shadow: 0 26px 60px rgba(0,0,0,0.65); opacity: 0; z-index: 3; }}
   .header-pill {{ position: absolute; left: 72px; top: 260px; display: flex; align-items: center; gap: 14px; padding: 14px 28px; border-radius: 999px; background: rgba(15,23,42,0.72); border: 1px solid rgba(251,191,36,0.55); backdrop-filter: blur(18px); z-index: 4; }}
   .dot {{ width: 14px; height: 14px; border-radius: 50%; background: #FBBF24; box-shadow: 0 0 16px #FBBF24; }}
   .pill-text {{ font-size: 26px; font-weight: 800; letter-spacing: 0.14em; color: #FBBF24; }}
@@ -2119,12 +2147,174 @@ def _compile_format7_html(manifest: TimelineManifest) -> str:
 </body>
 </html>"""
 
+
+def _compile_custom_html(manifest: TimelineManifest) -> str:
+    """v17.72 (Directive v88): First-class CUSTOM-ONLY HyperFrames 1080x1920 compiler.
+    Zero fixed template structure: supports either a 100% bespoke full_custom_html OR
+    a clean, composable custom canvas driven entirely by JSON (custom_design palette/CSS/HTML/JS,
+    up to 20 timed images with per-image full_frame/cutout & motion, optional Z1 moving video,
+    dynamic_engine camera/FX/graphs, and verbatim CP25 karaoke captions).
+    """
+    p = manifest.payload or {}
+    cd = p.get("custom_design") if isinstance(p.get("custom_design"), dict) else {}
+    dur = float(manifest.duration_sec or 32.0)
+
+    # Mode A: 100% bespoke HTML/CSS/GSAP composition supplied directly in JSON
+    full_html = str(cd.get("full_custom_html") or "").strip()
+    if full_html and "<html" in full_html.lower() and "data-composition-id" in full_html:
+        return full_html
+
+    # Mode B: Composable Custom Canvas (zero fixed F1-F7 chrome)
+    has_z1_vid = bool(p.get("prebuilt_bg_video_segments"))
+    bg_video_html = _bg_layers_html() if has_z1_vid else ""  # v17.74 fix: use _bg_layers_html()
+
+    hero_seq = p.get("prebuilt_hero_sequence") or []
+    n_h = len(hero_seq)
+    media_imgs = []
+    media_js = []
+    for idx_h, h_item in enumerate(hero_seq, start=1):
+        hs = float(h_item.get("start_sec", (idx_h - 1) * (dur / max(1, n_h))))
+        he = float(h_item.get("end_sec", idx_h * (dur / max(1, n_h))))
+        _dur_h = max(0.8, he - hs)
+        _mode = str(h_item.get("cutout_mode") or ("full_frame" if h_item.get("preserve_full_frame") else "cutout")).lower()
+        _cls = "custom-media-full" if _mode in ("full_frame", "editorial", "none") else "custom-media-cutout"
+        _style = str(h_item.get("style") or "").replace('"', "'")
+        media_imgs.append(f'<img id="custom-hero-{idx_h}" class="{_cls}" src="assets/hero_{idx_h}.png" style="{_style}" alt="" />')
+        media_js.append(f'tl.set("#custom-hero-{idx_h}", {{ opacity: 0, scale: 1.0 }}, 0);')
+        media_js.append(f'tl.to("#custom-hero-{idx_h}", {{ opacity: 1, duration: 0.35, ease: "power2.out" }}, {hs:.2f});')
+        media_js.append(f'tl.to("#custom-hero-{idx_h}", {{ scale: 1.05, duration: {_dur_h:.2f}, ease: "none" }}, {hs:.2f});')
+        if idx_h < n_h:
+            media_js.append(f'tl.to("#custom-hero-{idx_h}", {{ opacity: 0, duration: 0.30, ease: "power2.in" }}, {max(hs + 0.4, he - 0.30):.2f});')
+
+    words_json = json.dumps([
+        {"w": wt.word, "s": round(wt.start_ms / 1000.0, 3), "e": round(wt.end_ms / 1000.0, 3)}
+        for wt in (manifest.word_timings or [])
+    ], ensure_ascii=False)
+
+    show_captions = bool(p.get("show_captions", True))
+    cap_html = '<div id="custom-caption-wrap" class="custom-caption-wrap"><div id="custom-caption-text" class="custom-caption-pill"></div></div>' if show_captions else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{html.escape(manifest.title)}</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    html, body {{ width: 1080px; height: 1920px; overflow: hidden; background: #050814; font-family: 'Inter', -apple-system, sans-serif; color: #FFFFFF; }}
+    .stage {{ position: relative; width: 1080px; height: 1920px; overflow: hidden; background: radial-gradient(circle at 50% 28%, #14213d 0%, #050814 76%); }}
+    .z1-layer, .z1-vid, .z1-bg {{ position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; background-size: cover; background-position: center; filter: brightness(0.68) contrast(1.06); z-index: 1; }}
+    .custom-scrim {{ position: absolute; inset: 0; background: linear-gradient(180deg, rgba(5,8,20,0.45) 0%, rgba(5,8,20,0.18) 45%, rgba(5,8,20,0.78) 100%); z-index: 2; }}
+    .custom-media-full {{ position: absolute; left: 50%; top: 180px; transform: translateX(-50%); width: 960px; height: 1060px; object-fit: cover; border-radius: 28px; border: 1.5px solid rgba(255,255,255,0.20); box-shadow: 0 28px 64px rgba(0,0,0,0.65); opacity: 0; z-index: 5; }}
+    .custom-media-cutout {{ position: absolute; left: 50%; top: 240px; transform: translateX(-50%); width: 860px; height: 940px; object-fit: contain; filter: drop-shadow(0 24px 48px rgba(0,0,0,0.65)); opacity: 0; z-index: 6; }}
+    .custom-caption-wrap {{ position: absolute; left: 64px; right: 64px; bottom: 260px; display: flex; justify-content: center; z-index: 30; pointer-events: none; }}
+    .custom-caption-pill {{ background: rgba(7,11,24,0.78); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.18); border-radius: 18px; padding: 14px 24px; font-size: 40px; font-weight: 800; line-height: 1.2; text-align: center; color: #FFFFFF; text-shadow: 0 2px 10px rgba(0,0,0,0.7); max-width: 940px; }}
+    .custom-caption-pill .hi {{ background: #FACC15; color: #050814; padding: 0 8px; border-radius: 8px; }}
+  </style>
+</head>
+<body>
+  <div class="stage" data-composition-id="lotus-custom-canvas" data-duration="{dur:.2f}" data-width="1080" data-height="1920">
+    {bg_video_html}
+    <div class="custom-scrim"></div>
+    {"".join(media_imgs)}
+    {cap_html}
+  </div>
+  <script>
+    const WORDS = {words_json};
+    const tl = gsap.timeline({{ paused: true }});
+    {chr(10).join("    " + line for line in media_js)}
+    const capEl = document.getElementById("custom-caption-text");
+    if (capEl && WORDS.length) {{
+      const chunkSize = 4;
+      const chunks = [];
+      for (let i = 0; i < WORDS.length; i += chunkSize) chunks.push(WORDS.slice(i, i + chunkSize));
+      const renderCap = () => {{
+        const t = tl.time();
+        let activeChunk = null;
+        for (const ch of chunks) {{
+          if (t >= ch[0].s - 0.08 && t <= ch[ch.length - 1].e + 0.25) {{ activeChunk = ch; break; }}
+        }}
+        if (!activeChunk) {{ capEl.style.opacity = "0"; return; }}
+        capEl.style.opacity = "1";
+        capEl.innerHTML = activeChunk.map(w => (t >= w.s && t <= w.e + 0.08) ? `<span class="hi">${{w.w}}</span>` : w.w).join(" ");
+      }};
+      tl.eventCallback("onUpdate", renderCap);
+      renderCap();
+    }}
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["lotus_main"] = tl;
+  </script>
+</body>
+</html>"""
+
+def _apply_universal_custom_design(html_str: str, payload: Dict[str, Any], dur: float) -> str:
+    """v17.71 (Directive v87): Universal JSON-Driven Custom Design Adapter.
+    Allows ANY manifest to inject custom palettes, CSS overrides, custom HTML/SVG layers,
+    custom GSAP timeline animations, or a full bespoke composition so the engine adapts
+    to ANY visual style without waiting for renderer changes.
+    """
+    cd = payload.get("custom_design")
+    if not isinstance(cd, dict) or not cd:
+        return html_str
+
+    # Optional 100% bespoke HyperFrames document override
+    full_html = str(cd.get("full_custom_html") or "").strip()
+    if full_html and "<html" in full_html.lower() and "data-composition-id" in full_html:
+        return full_html
+
+    # 1. Palette CSS variables & custom CSS injection
+    css_parts = []
+    pal = cd.get("palette")
+    if isinstance(pal, dict) and pal:
+        var_lines = []
+        for k, v in pal.items():
+            safe_k = "".join(ch for ch in str(k).lower() if ch.isalnum() or ch in ("_", "-")).replace("_", "-")
+            safe_v = str(v).replace("</style>", "").strip()
+            if safe_k and safe_v:
+                var_lines.append(f"  --lx-custom-{safe_k}: {safe_v};")
+        if var_lines:
+            css_parts.append(":root {\n" + "\n".join(var_lines) + "\n}")
+    raw_css = str(cd.get("custom_css") or "").replace("</style>", "").strip()
+    if raw_css:
+        css_parts.append(raw_css)
+    if css_parts and "</style>" in html_str:
+        inject_css = "\n/* === LOTUS XI UNIVERSAL CUSTOM DESIGN (v17.71) === */\n" + "\n".join(css_parts) + "\n</style>"
+        html_str = html_str.replace("</style>", inject_css, 1)
+
+    # 2. Custom HTML / SVG overlay layers injection inside composition stage
+    raw_layers = str(cd.get("custom_layers_html") or "").replace("</body>", "").strip()
+    if raw_layers:
+        layer_block = f'\n<div id="lx-custom-layers" style="position:absolute;inset:0;pointer-events:none;z-index:25;">\n{raw_layers}\n</div>\n'
+        if "<script>" in html_str:
+            idx_script = html_str.rfind("<script>")
+            idx_div = html_str.rfind("</div>", 0, idx_script)
+            if idx_div != -1:
+                html_str = html_str[:idx_div] + layer_block + html_str[idx_div:]
+            else:
+                html_str = html_str.replace("</body>", layer_block + "</body>", 1)
+
+    # 3. Custom GSAP timeline choreography injection
+    raw_js = str(cd.get("custom_gsap_js") or "").replace("</script>", "").strip()
+    if raw_js:
+        js_block = f"\n    // === LOTUS XI UNIVERSAL CUSTOM GSAP (v17.71) ===\n    try {{\n      const _lxDur = {dur:.2f};\n{raw_js}\n    }} catch (_lxErr) {{ console.warn('custom_gsap_js:', _lxErr); }}\n"
+        anchor = "window.__timelines"
+        if anchor in html_str:
+            html_str = html_str.replace(anchor, js_block + "    " + anchor, 1)
+        elif "</script>" in html_str:
+            idx_end = html_str.rfind("</script>")
+            html_str = html_str[:idx_end] + js_block + html_str[idx_end:]
+
+    return html_str
+
+
 def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile validated manifest (F1..F6) into HyperFrames index.html."""
     global _ACTIVE_COMPILE_DIR, _ACTIVE_DURATION_SEC, _ACTIVE_MANIFEST_PAYLOAD
     od = Path(out_dir)
     od.mkdir(parents=True, exist_ok=True)
     compilers: Dict[str, object] = {
+        "CUSTOM": _compile_custom_html,
         "F1": _compile_format1_html,
         "F2": _compile_format2_html,
         "F3": _compile_format3_html,
@@ -2143,6 +2333,7 @@ def compile_hyperframes_html(manifest: TimelineManifest, out_dir: str | Path) ->
         html_str = fn(manifest)  # type: ignore[operator]
     finally:
         _ACTIVE_COMPILE_DIR = None
+    html_str = _apply_universal_custom_design(html_str, dict(manifest.payload or {}), float(manifest.duration_sec or 15.0))
     index_path = od / "index.html"
     index_path.write_text(html_str, encoding="utf-8")
     return index_path

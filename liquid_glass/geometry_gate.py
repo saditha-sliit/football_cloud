@@ -404,11 +404,11 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                     warnings.append(f"CP22_HERO_VO_WARN: F5 {side} '{s_name}' not explicitly mentioned in title/VO.")
         else:
             hero_seq = p.get("prebuilt_hero_sequence") or []
-            if not isinstance(hero_seq, list) or len(hero_seq) < 2:
+            if fmt != "CUSTOM" and (not isinstance(hero_seq, list) or len(hero_seq) < 2):
                 errors.append(f"CP22_HERO_SEQUENCE_REQUIRED: {fmt} requires >=2 timed Nano Banana 3 hero entries in prebuilt_hero_sequence.")
             else:
                 h_ids = [str(it.get("drive_id") or "").strip() for it in hero_seq if isinstance(it, dict) and str(it.get("drive_id") or "").strip()]
-                if len(h_ids) < 2:
+                if fmt != "CUSTOM" and len(h_ids) < 2:
                     errors.append(f"CP22_HERO_SEQUENCE_REQUIRED: {fmt} requires >=2 valid hero drive_ids, found {len(h_ids)}.")
                 if len(h_ids) != len(set(h_ids)):
                     errors.append(f"CP22_DUPLICATE_HERO_IDS: {fmt} prebuilt_hero_sequence contains duplicate Drive IDs.")
@@ -428,8 +428,9 @@ def validate_manifest_geometry(manifest: TimelineManifest) -> Dict[str, object]:
                             errors.append(f"CP22_HERO_OUTSIDE_DURATION: {fmt} hero #{idx_h} start_sec ({hs_f}s) >= format duration ({dur_cap}s).")
                         if dur_cap > 0 and he_f > dur_cap + 0.5:
                             errors.append(f"CP22_HERO_END_OVERFLOW: {fmt} hero #{idx_h} end_sec ({he_f}s) exceeds duration ({dur_cap}s).")
-                        if (he_f - hs_f) < 0.8:
-                            errors.append(f"CP22_HERO_DWELL_TOO_SHORT: {fmt} hero #{idx_h} dwell ({he_f - hs_f:.2f}s) < 0.8s.")
+                        min_dwell = 0.2 if fmt == "CUSTOM" else 0.8
+                        if (he_f - hs_f) < min_dwell:
+                            errors.append(f"CP22_HERO_DWELL_TOO_SHORT: {fmt} hero #{idx_h} dwell ({he_f - hs_f:.2f}s) < {min_dwell}s.")
                         prev_start = hs_f
                     except (TypeError, ValueError):
                         errors.append(f"CP22_HERO_TIMING_MISSING: {fmt} hero #{idx_h} requires start_sec and end_sec.")
