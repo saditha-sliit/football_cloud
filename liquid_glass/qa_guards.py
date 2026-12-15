@@ -122,8 +122,11 @@ def _resolve_content_deadline(item: Dict[str, Any]) -> Optional[datetime]:
     ko = _parse_iso(str(item.get("match_kickoff_utc") or "").strip())
     if ko:
         ctype = str(item.get("content_type") or "").strip().lower()
-        if ctype in ("pre_match", "prematch", "preview", "match_preview"):
+        if ctype in ("pre_match", "match_preview", "preview", "lineup_preview"):
             return ko - timedelta(minutes=30)
+        if ctype in ("post_match", "full_time", "match_reaction", "breaking_news", "breaking", "transfer_breaking"):
+            # Post-match reactions happen AFTER kickoff; default freshness window is 24h post-kickoff
+            return ko + timedelta(hours=24)
         return ko
     return None
 
