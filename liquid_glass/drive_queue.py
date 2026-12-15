@@ -126,7 +126,7 @@ def upsert_drive_file(
 def load_publish_queue(drive, folder_id: str) -> Tuple[List[Dict[str, Any]], Optional[str], str]:
     """Load V33_PUBLISH_QUEUE.json array from Drive folder. Returns (items, file_id, web_view_link)."""
     q = f"'{folder_id}' in parents and name = '{QUEUE_FILENAME}' and trashed = false"
-    res = drive.files().list(q=q, pageSize=5, fields="files(id, name, webViewLink)").execute()
+    res = drive.files().list(q=q, pageSize=5, orderBy="modifiedTime desc", fields="files(id, name, webViewLink)").execute()
     files = res.get("files") or []
     if not files:
         return [], None, ""
