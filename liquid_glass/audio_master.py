@@ -232,7 +232,91 @@ def _synth_tactile_sfx(audio_dir: Path) -> Dict[str, str]:
     shutter = _lowpass_onepole(rng.normal(0.0, 1.0, t.size), 2800.0) * np.exp(-t * 65.0) * 0.70
     save_mono("shutter_click.wav", shutter)
 
+    # 11. stamp_slam.wav (v17.66 heavy rubber verdict stamp slam + sub thud, 0.28s)
+    t = np.arange(int(0.28 * SAMPLE_RATE)) / SAMPLE_RATE
+    thud_f = 155.0 * np.exp(-t * 22.0) + 46.0
+    thud = np.sin(2 * math.pi * np.cumsum(thud_f) / SAMPLE_RATE) * np.exp(-t * 11.0) * 0.85
+    slap = _lowpass_onepole(rng.normal(0.0, 1.0, t.size), 2200.0) * np.exp(-t * 55.0) * 0.45
+    save_mono("stamp_slam.wav", thud + slap)
+
+    # 12. flap_cascade.wav (v17.66 airport split-flap mechanical clatter cascade, 0.36s)
+    t = np.arange(int(0.36 * SAMPLE_RATE)) / SAMPLE_RATE
+    flap = np.zeros_like(t)
+    for k in range(6):
+        s_i = int((k * 0.048) * SAMPLE_RATE)
+        n_c = min(int(0.032 * SAMPLE_RATE), t.size - s_i)
+        if n_c > 0:
+            tc = np.arange(n_c) / SAMPLE_RATE
+            flap[s_i : s_i + n_c] += _lowpass_onepole(rng.normal(0.0, 1.0, n_c), 3400.0) * np.exp(-tc * 115.0) * (0.55 + 0.06 * k)
+    save_mono("flap_cascade.wav", flap)
+
+    # 13. whip_pan.wav (v17.66 high-velocity directional whip whoosh, 0.22s)
+    t = np.arange(int(0.22 * SAMPLE_RATE)) / SAMPLE_RATE
+    wn = _lowpass_onepole(rng.normal(0.0, 1.0, t.size), 2400.0)
+    whip = wn * (np.sin(math.pi * (t / 0.22)) ** 2.2) * 0.72
+    save_mono("whip_pan.wav", whip)
+
+    # 14. graph_sweep.wav (v17.66 rising harmonic data-chart draw sweep, 0.40s)
+    t = np.arange(int(0.40 * SAMPLE_RATE)) / SAMPLE_RATE
+    gf = 440.0 + 660.0 * (t / 0.40) ** 1.3
+    sweep = np.sin(2 * math.pi * np.cumsum(gf) / SAMPLE_RATE) * _adsr(t.size, 0.02, 0.10, 0.35, 0.20) * 0.42
+    save_mono("graph_sweep.wav", sweep)
+
+    # 15. glitch_hit.wav (v17.66 crisp digital transient snap, 0.11s)
+    t = np.arange(int(0.11 * SAMPLE_RATE)) / SAMPLE_RATE
+    gl = np.sign(np.sin(2 * math.pi * (900.0 + 1800.0 * (t < 0.04)) * t)) * np.exp(-t * 48.0) * 0.38
+    save_mono("glitch_hit.wav", gl)
+
+    # 16. alert_stinger.wav (v17.66 urgent breaking-news double pulse, 0.30s)
+    t = np.arange(int(0.30 * SAMPLE_RATE)) / SAMPLE_RATE
+    al = np.zeros_like(t)
+    for off_s in (0.0, 0.12):
+        si = int(off_s * SAMPLE_RATE)
+        nc = min(int(0.10 * SAMPLE_RATE), t.size - si)
+        tc = np.arange(nc) / SAMPLE_RATE
+        al[si : si + nc] += np.sin(2 * math.pi * 880.0 * tc) * np.exp(-tc * 24.0) * 0.55
+    save_mono("alert_stinger.wav", al)
+
     return out
+
+
+def resolve_dynamic_sfx_cues(manifest: TimelineManifest) -> List[Any]:
+    """Synthesize dynamic mood- & widget-matched SFX cues from JSON payload (v17.66)."""
+    from .timeline_spec import SfxCue
+    p = manifest.payload or {}
+    cues = list(manifest.sfx_cues or [])
+    existing_ms = {int(getattr(c, 'at_ms', 0)) for c in cues}
+
+    def _add(ms: int, sfx: str, gain: float = -4.5) -> None:
+        if ms not in existing_ms and ms < int(manifest.duration_ms):
+            cues.append(SfxCue(at_ms=ms, sfx_file=sfx, volume_db=gain))
+            existing_ms.add(ms)
+
+    if p.get("verdict_stamp"):
+        _add(420, "stamp_slam.wav", -3.0)
+    if p.get("transfer_board") or (isinstance(p.get("beat2_widget"), dict) and p["beat2_widget"].get("type") == "split_flap_board"):
+        _add(2160, "flap_cascade.wav", -4.0)
+    elif isinstance(p.get("beat2_widget"), dict):
+        _add(2160, "graph_sweep.wav", -5.0)
+    if isinstance(p.get("beat3_widget"), dict):
+        _add(8650, "graph_sweep.wav", -5.0)
+    if isinstance(p.get("beat4_widget"), dict):
+        _add(16650, "graph_sweep.wav", -5.0)
+
+    mp = p.get("motion_profile") if isinstance(p.get("motion_profile"), dict) else {}
+    bt = mp.get("beat_transitions") or p.get("beat_transitions") or {}
+    if isinstance(bt, dict):
+        for b_key, b_ms in (("b2", 2000), ("b3", 8500), ("b4", 16500), ("b5", 23000)):
+            tr = str(bt.get(b_key, "")).lower()
+            if "whip" in tr:
+                _add(b_ms, "whip_pan.wav", -4.5)
+            elif "glitch" in tr:
+                _add(b_ms, "glitch_hit.wav", -5.0)
+            elif "slam" in tr:
+                _add(b_ms, "stamp_slam.wav", -4.0)
+    if str(mp.get("sound_profile") or p.get("sound_profile") or "").lower() == "breaking_urgent":
+        _add(120, "alert_stinger.wav", -5.0)
+    return cues
 
 
 def generate_all_audio_assets(audio_dir: str | Path) -> Dict[str, str]:

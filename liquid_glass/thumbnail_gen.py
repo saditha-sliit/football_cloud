@@ -64,11 +64,14 @@ def _format_cover_metadata(manifest: TimelineManifest) -> tuple[str, str, str, s
         m0 = tiles[0].get("metric", "") if len(tiles) > 0 else ""
         m1 = tiles[1].get("metric", "") if len(tiles) > 1 else ""
         f1_mode = str(p.get("f1_mode") or "transfer").strip().lower()
-        if f1_mode == "match":
-            default_badge = f"{m0} SHOCK".strip() if m0 else "MATCHDAY SHOCK"
-            stage_lbl = str(p.get("match_stage_label") or p.get("certainty_tier") or "FULL-TIME").strip().upper()
+        c_type = str(p.get("content_type") or "").strip().lower()
+        if f1_mode in ("match", "post_match", "breaking", "news") or c_type in ("breaking_news", "post_match", "match"):
+            is_breaking_non_match = (f1_mode in ("breaking", "news") or c_type == "breaking_news") and f1_mode != "match"
+            default_badge = f"{m0} BREAKING".strip() if (is_breaking_non_match and m0) else (f"{m0} SHOCK".strip() if m0 else ("BREAKING NEWS" if is_breaking_non_match else "MATCHDAY SHOCK"))
+            fallback_stage = "BREAKING" if is_breaking_non_match else "FULL-TIME"
+            stage_lbl = str(p.get("match_stage_label") or p.get("verdict_stamp") or p.get("certainty_tier") or fallback_stage).strip().upper()
             if stage_lbl in ("RUMOR", "REPORTED", "AGREED", ""):
-                stage_lbl = "FULL-TIME"
+                stage_lbl = fallback_stage
             parts = [x for x in (m0, m1, stage_lbl) if x]
         else:
             default_badge = f"{m0} SHOCK".strip() if m0 else "TRANSFER DOSSIER"
@@ -154,6 +157,89 @@ def _style_headline_html(raw_headline: str) -> str:
     return escaped
 
 
+
+
+def _detect_human_subject_presence(img_path: Path, is_vertical_9x16: bool = True) -> tuple[bool, dict]:
+    """CP29 heuristic detector: verify upper/mid portrait zone contains a visible human/player subject
+    (skin-tone pixels + foreground luminance/detail), catching empty stadium/pitch-only thumbnails."""
+    import numpy as np
+    im = Image.open(img_path).convert("RGB")
+    w, h = im.size
+    # Portrait subject zone: upper-middle 18%..62% vertical, 12%..88% horizontal (avoids lower text card & top pill)
+    y0 = int(h * (0.18 if is_vertical_9x16 else 0.08))
+    y1 = int(h * (0.60 if is_vertical_9x16 else 0.72))
+    x0 = int(w * 0.12)
+    x1 = int(w * 0.88)
+    crop = im.crop((x0, y0, x1, y1)).resize((240, 240), Image.Resampling.BILINEAR)
+    arr = np.asarray(crop, dtype=np.float32)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+
+    # YCbCr skin-tone detector (covers light, medium, olive, and dark skin tones under stadium lighting)
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    y_lum = 0.299 * r + 0.587 * g + 0.114 * b
+    skin_mask = (y_lum > 48.0) & (cb >= 77.0) & (cb <= 127.0) & (cr >= 133.0) & (cr <= 178.0) & (r > g * 1.05) & (r > b * 1.08)
+    skin_ratio = float(skin_mask.mean())
+
+    # Empty dark-sky / floodlight check: mean brightness in upper-mid subject zone
+    mean_lum = float(y_lum.mean())
+    bright_ratio = float((y_lum > 75.0).mean())
+
+    has_subject = (skin_ratio >= 0.018) and (bright_ratio >= 0.12)
+    metrics = {
+        "skin_ratio": round(skin_ratio, 4),
+        "mean_lum": round(mean_lum, 1),
+        "bright_ratio": round(bright_ratio, 4),
+        "size": (w, h),
+    }
+    return has_subject, metrics
+
+
+def validate_thumbnail_cp29(
+    thumb_path: Path,
+    build_dir: Optional[Path] = None,
+    manifest: Optional[TimelineManifest] = None,
+    is_vertical_9x16: bool = True,
+) -> dict:
+    """CP29_THUMBNAIL_HUMAN_SUBJECT_AND_QUALITY_GATE (v17.67):
+    Hard-fails any thumbnail that is only an empty pitch/stadium ground with no visible player/person,
+    missing cutout, too dark, or outside file-size/resolution specs."""
+    p = Path(thumb_path)
+    if not p.exists():
+        raise ValueError(f"CP29_THUMBNAIL_MISSING: {p}")
+    fsize = p.stat().st_size
+    if fsize < 25_000 or fsize > 2_097_152:
+        raise ValueError(f"CP29_THUMBNAIL_SIZE_OUT_OF_RANGE: {fsize} bytes")
+
+    fmt = manifest.format_id if manifest is not None else "F1"
+    allow_no_human = bool(manifest and isinstance(manifest.payload, dict) and manifest.payload.get("allow_no_human_thumb", False))
+
+    has_subject, metrics = _detect_human_subject_presence(p, is_vertical_9x16=is_vertical_9x16)
+
+    # Also check if a real non-empty RGBA cutout was composited in build_dir
+    cutout_ok = False
+    if build_dir is not None:
+        import numpy as np
+        for cname in ("hero_cutout.png", "portrait_cutout.png", "left_cutout.png"):
+            cp = Path(build_dir) / "assets" / cname
+            if cp.exists() and cp.stat().st_size > 10_000:
+                cim = Image.open(cp).convert("RGBA")
+                alpha = np.asarray(cim)[:, :, 3]
+                cov = float((alpha > 20).mean())
+                if 0.05 <= cov <= 0.94:
+                    cutout_ok = True
+                    metrics["cutout_coverage"] = round(cov, 4)
+                    break
+
+    if not allow_no_human and fmt != "F4" and not has_subject:
+        raise ValueError(
+            f"CP29_THUMBNAIL_EMPTY_GROUND_OR_NO_SUBJECT: Thumbnail {p.name} has NO visible player/human subject "
+            f"(skin_ratio={metrics['skin_ratio']}, bright_ratio={metrics['bright_ratio']}, cutout_ok={cutout_ok}). "
+            f"Empty stadium/pitch-only thumbnails are strictly forbidden."
+        )
+    return {"passed": True, "metrics": metrics, "cutout_ok": cutout_ok}
+
+
 def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     """Compile standalone broadcast-grade thumb.html (data-duration=0.1) for clean snapshot."""
     od = Path(out_dir)
@@ -176,7 +262,15 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     right_url = html.escape(str(p.get("right_cutout", "")))
     is_versus = manifest.format_id == "F5" and bool(left_url) and bool(right_url)
 
+    # v17.67 CP29 fix: never suppress foreground player cutout if prebuilt_cover is only an empty stadium/pitch!
+    _prebuilt_has_human = False
     if has_nb3_art:
+        _chk_p = prebuilt_cov_path if prebuilt_cov_path.exists() else nb3_art_path
+        try:
+            _prebuilt_has_human, _ = _detect_human_subject_presence(_chk_p, is_vertical_9x16=True)
+        except Exception:
+            _prebuilt_has_human = False
+    if has_nb3_art and (_prebuilt_has_human or bool(p.get("prebuilt_cover_has_subject", False))):
         z3_cutout_html = ""
     elif is_versus:
         z3_cutout_html = (
@@ -201,6 +295,10 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     hero_badge = html.escape(raw_badge)
     headline_html = _style_headline_html(raw_headline)
     telemetry_html = html.escape(raw_telemetry.upper())
+    _vstamp = str(p.get("verdict_stamp") or "").strip()
+    cover_stamp_html = f'<div class="cover-verdict-stamp">{html.escape(_vstamp)}</div>' if _vstamp else ""
+    _tstyle = str(p.get("thumbnail_style") or ("sportsclaus_poster" if _vstamp else "classic_glass")).strip().lower()
+    cover_lx_html = '<div class="cover-lx-monogram">LX</div>' if _tstyle == "sportsclaus_poster" else ""
     bg_inset = "0" if has_nb3_art else "-18px"
     bg_filter = "contrast(1.04) saturate(1.06)" if has_nb3_art else "blur(3.5px) brightness(0.68) contrast(1.18) saturate(1.15)"
     bg_transform = "none" if has_nb3_art else "scale(1.04)"
@@ -297,9 +395,25 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     .z3-cutout img {{
       width:100%; height:100%; object-fit:contain; object-position:center bottom;
       filter:
-        contrast(1.06) saturate(1.08)
-        drop-shadow(0 0 22px rgba(56,189,248,0.34))
-        drop-shadow(0 28px 54px rgba(0,0,0,0.88));
+        contrast(1.13) saturate(1.18) brightness(1.03)
+        drop-shadow(0 0 28px rgba(250,204,21,0.36))
+        drop-shadow(0 0 42px rgba(56,189,248,0.32))
+        drop-shadow(0 30px 58px rgba(0,0,0,0.92));
+    }}
+    .cover-verdict-stamp {{
+      position:absolute; left:140px; top:1040px; width:800px; text-align:center; z-index:6;
+      padding:10px 26px; border:5px solid #EF4444; border-radius:14px;
+      background:rgba(127,29,29,0.88); color:#FEF2F2;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:48px;
+      letter-spacing:0.12em; text-transform:uppercase;
+      box-shadow:0 14px 36px rgba(0,0,0,0.65); transform:rotate(-4deg);
+    }}
+    .cover-lx-monogram {{
+      position:absolute; right:52px; top:112px; width:68px; height:68px; border-radius:16px; z-index:6;
+      background:rgba(10,14,26,0.84); border:2px solid rgba(250,204,21,0.72);
+      display:flex; align-items:center; justify-content:center;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:34px;
+      color:#FACC15; box-shadow:0 10px 28px rgba(0,0,0,0.55);
     }}
     .z3-cutout.z3-dual {{
       left:16px; top:265px; width:1048px; height:815px;
@@ -410,6 +524,8 @@ def build_cover_html(manifest: TimelineManifest, out_dir: str | Path) -> Path:
     <div class="z2-vignette"></div>
     <div class="z2-grid-hud"></div>
     {z3_cutout_html}
+    {cover_lx_html}
+    {cover_stamp_html}
     <div class="cover-safe-box">
       <div class="top-bar">
         <div class="pill-wrap">

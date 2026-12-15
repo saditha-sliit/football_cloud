@@ -17,6 +17,13 @@ from pathlib import Path
 from typing import Optional, Dict, List
 
 from .spring_baker import export_springs_js_snippet
+from .dynamic_engine import (
+    resolve_motion_profile,
+    build_fx_overlay_css_and_html,
+    build_camera_gsap_js,
+    build_transition_gsap_js,
+    render_dynamic_widget,
+)
 from .timeline_spec import TimelineManifest, ms_to_sec
 from .tactical_board_engine import render_f1_tactical_svg, render_f3_tactical_svg
 
@@ -734,8 +741,100 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     else:
         _tact_bars_html = ""
     verdict_q = html.escape(str(p.get("verdict_question") or p.get("poll_question") or p.get("verdict_cta") or p.get("cta_question") or "WHAT IS YOUR VERDICT?"))
-    chip_left = html.escape(str(p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or p.get("left_option") or "YES"))
-    chip_right = html.escape(str(p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or p.get("right_option") or "NO"))
+    _poll_opts = p.get("poll_options") if isinstance(p.get("poll_options"), list) else []
+    _opt_a_raw = p.get("verdict_left") or p.get("poll_left") or p.get("option_a") or p.get("left_option") or (_poll_opts[0] if len(_poll_opts) > 0 else "YES")
+    _opt_b_raw = p.get("verdict_right") or p.get("poll_right") or p.get("option_b") or p.get("right_option") or (_poll_opts[1] if len(_poll_opts) > 1 else "NO")
+    _opt_c_raw = p.get("option_c") or p.get("verdict_mid") or p.get("poll_mid") or (_poll_opts[2] if len(_poll_opts) > 2 else "")
+    chip_left = html.escape(str(_opt_a_raw))
+    chip_right = html.escape(str(_opt_b_raw))
+    chip_mid = html.escape(str(_opt_c_raw).strip()) if str(_opt_c_raw or "").strip() else ""
+
+    # Dynamic Motion, Camera, Transitions, FX & Animated Graph Widgets (v17.66)
+    _dyn_prof = resolve_motion_profile(p, seed_key=manifest.slug or manifest.title)
+    _fx_css, _fx_html = build_fx_overlay_css_and_html(_dyn_prof["fx_layers"], accent_hex="#FACC15")
+    _cam_js = build_camera_gsap_js("#z3-hero", _dyn_prof["camera_preset"], start_sec=0.0, dur_sec=2.0)
+    _bt = _dyn_prof["beat_transitions"]
+    _b2_tr_js = build_transition_gsap_js("#f1-dossier-inner", _bt.get("b2", "spring_slide_up"), 2.000)
+    _b3_tr_js = build_transition_gsap_js("#f1-quote-inner", _bt.get("b3", "spring_slide_up"), 8.500)
+    _b4_tr_js = build_transition_gsap_js("#f1-pitch-inner", _bt.get("b4", "spring_slide_up"), 16.500)
+    _b5_tr_js = build_transition_gsap_js("#f1-verdict-inner", _bt.get("b5", "elastic_pop"), 23.000)
+
+    _b2_dyn_html, _b2_dyn_js = render_dynamic_widget(p.get("beat2_widget"), "f1-w2", start_sec=2.160) if isinstance(p.get("beat2_widget"), dict) else ("", "")
+    _b3_dyn_html, _b3_dyn_js = render_dynamic_widget(p.get("beat3_widget"), "f1-w3", start_sec=8.650) if isinstance(p.get("beat3_widget"), dict) else ("", "")
+    _b4_dyn_html, _b4_dyn_js = render_dynamic_widget(p.get("beat4_widget"), "f1-w4", start_sec=16.650) if isinstance(p.get("beat4_widget"), dict) else ("", "")
+
+    # SportsClaus v17.65 Millisecond Fusion: Clean Opener, -4deg Verdict Stamp, Split-Flap Transfer Board, 3-Option A/B/C Poll
+    clean_opener = bool(p.get("clean_opener", True))
+    hook_eyebrow_raw = str(p.get("hook_eyebrow") or "").strip()
+    hook_eyebrow_html = (
+        '<div class="f1-hook-eyebrow">' + html.escape(hook_eyebrow_raw) + '</div>'
+        if hook_eyebrow_raw else ""
+    )
+    verdict_stamp_raw = str(p.get("verdict_stamp") or "").strip()
+    verdict_stamp_html = (
+        '<div class="f1-stamp-wrap" id="f1-verdict-stamp">' + html.escape(verdict_stamp_raw) + '</div>'
+        if verdict_stamp_raw else ""
+    )
+    monogram_html = (
+        '<div class="f1-lx-monogram" id="f1-lx-monogram">LX</div>'
+        if clean_opener else ""
+    )
+    hdr_init_opacity = "0" if clean_opener else "1"
+    hdr_enter_sec = "2.000" if clean_opener else "0.000"
+    hdr_sheen_sec = "2.167" if clean_opener else "0.167"
+
+    _transfer_board = p.get("transfer_board") if isinstance(p.get("transfer_board"), dict) else None
+    has_split_flap = bool(_transfer_board and isinstance(_transfer_board.get("rows"), list) and len(_transfer_board.get("rows")) > 0)
+    if has_split_flap:
+        _sf_title = html.escape(str(_transfer_board.get("title") or "TRANSFER BOARD"))
+        _sf_sub = html.escape(str(_transfer_board.get("subtitle") or "DEPARTURES"))
+        _sf_rows_parts = []
+        for r_idx, r in enumerate(_transfer_board.get("rows")[:2]):
+            if not isinstance(r, dict):
+                continue
+            _r_from = str(r.get("from") or r.get("from_club") or r.get("label") or "").strip().upper()
+            _r_to = str(r.get("to") or r.get("to_club") or r.get("destination") or "").strip().upper()
+            _r_status = str(r.get("status") or r.get("badge") or "CONFIRMED").strip().upper()
+            _r_tone = str(r.get("tone") or "emerald").strip().lower()
+            _from_tiles = "".join(
+                '<span class="sf-char">' + (html.escape(ch) if ch != " " else "&nbsp;") + '</span>'
+                for ch in _r_from[:10]
+            )
+            _to_tiles = "".join(
+                '<span class="sf-char sf-char-gold">' + (html.escape(ch) if ch != " " else "&nbsp;") + '</span>'
+                for ch in _r_to[:12]
+            )
+            _pill_cls = "sf-pill-amber" if _r_tone in ("amber", "gold", "warn") else ("sf-pill-crimson" if _r_tone in ("crimson", "red") else "sf-pill-emerald")
+            _sf_rows_parts.append(
+                '          <div class="sf-row" id="f1-sf-row-' + str(r_idx) + '">'
+                + '<div class="sf-cluster">' + _from_tiles + '</div>'
+                + '<span class="sf-arrow">&#10132;</span>'
+                + '<div class="sf-cluster">' + _to_tiles + '</div>'
+                + '<span class="sf-pill ' + _pill_cls + '">' + html.escape(_r_status) + '</span>'
+                + '</div>'
+            )
+        beat2_inner_html = (
+            '          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">\n'
+            '            <span style="font-size:22px;font-weight:800;letter-spacing:0.14em;color:#FACC15;text-transform:uppercase;">' + _sf_title + '</span>\n'
+            '            <span class="club-badge" style="letter-spacing:0.12em;">' + _sf_sub + '</span>\n'
+            '          </div>\n'
+            '          <div class="sf-board">\n'
+            + "\n".join(_sf_rows_parts)
+            + '\n          </div>'
+        )
+        beat2_stagger_js = (
+            '    tl.fromTo("#f1-sf-row-0", { opacity: 0, y: 14, rotationX: -18 }, { opacity: 1, y: 0, rotationX: 0, duration: 0.240, ease: lotusSpringEase("SPRING_SNAPPY") }, 2.160);\n'
+            '    if (document.getElementById("f1-sf-row-1")) {\n'
+            '      tl.fromTo("#f1-sf-row-1", { opacity: 0, y: 14, rotationX: -18 }, { opacity: 1, y: 0, rotationX: 0, duration: 0.240, ease: lotusSpringEase("SPRING_SNAPPY") }, 2.280);\n'
+            '    }'
+        )
+    else:
+        beat2_inner_html = ""
+        beat2_stagger_js = (
+            '    tl.fromTo("#f1-tile-0", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }, 2.167);\n'
+            '    tl.fromTo("#f1-tile-1", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }, 2.250);\n'
+            '    tl.fromTo("#f1-tile-2", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }, 2.333);'
+        )
 
     tile_html_parts = []
     for idx, t in enumerate(tiles):
@@ -750,6 +849,50 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>"""
         )
     tiles_html = "\n".join(tile_html_parts)
+    if _b2_dyn_html:
+        beat2_inner_html = _b2_dyn_html
+        beat2_stagger_js = _b2_dyn_js
+    elif not has_split_flap:
+        beat2_inner_html = (
+            '          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">\n'
+            '            <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#F1F5F9;text-transform:uppercase;">' + dossier_banner_title + '</span>\n'
+            '            <span class="club-badge">' + html.escape(_resolve_club_code(manifest)) + '</span>\n'
+            '          </div>\n'
+            '          <div style="display:flex;gap:12px;width:744px;">\n'
+            + tiles_html + '\n'
+            '          </div>'
+        )
+    if chip_mid:
+        verdict_chips_html = (
+            '            <div id="f1-chip-left" style="flex:1;text-align:center;padding:16px 10px;border-radius:18px;background:#DC2626;color:#FFFFFF;font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:30px;font-weight:800;opacity:0;">A · ' + chip_left + '</div>\n'
+            '            <div id="f1-chip-mid" style="flex:1;text-align:center;padding:16px 10px;border-radius:18px;background:rgba(250,204,21,0.16);border:1px solid rgba(250,204,21,0.55);color:#FACC15;font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:30px;font-weight:800;opacity:0;">B · ' + chip_mid + '</div>\n'
+            '            <div id="f1-chip-right" style="flex:1;text-align:center;padding:16px 10px;border-radius:18px;background:#0F172A;border:1px solid rgba(52,211,153,0.45);color:#34D399;font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:30px;font-weight:800;opacity:0;">C · ' + chip_right + '</div>'
+        )
+        verdict_chips_js = (
+            '    tl.to("#f1-chip-left", { opacity: 1, y: 0, duration: 0.220 }, 23.300);\n'
+            '    tl.to("#f1-chip-mid", { opacity: 1, y: 0, duration: 0.220 }, 23.400);\n'
+            '    tl.to("#f1-chip-right", { opacity: 1, y: 0, duration: 0.220 }, 23.500);'
+        )
+    else:
+        verdict_chips_html = (
+            '            <div id="f1-chip-left" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#DC2626;color:#FFFFFF;font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:36px;font-weight:800;opacity:0;">' + chip_left + '</div>\n'
+            '            <div id="f1-chip-right" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(52,211,153,0.45);color:#34D399;font-family:\'Barlow Condensed\',\'Inter\',sans-serif;font-size:36px;font-weight:800;opacity:0;">' + chip_right + '</div>'
+        )
+        verdict_chips_js = (
+            '    tl.to("#f1-chip-left", { opacity: 1, duration: 0.22 }, 23.333);\n'
+            '    tl.to("#f1-chip-right", { opacity: 1, duration: 0.22 }, 23.433);'
+        )
+    stamp_anim_js = (
+        '    if (document.getElementById("f1-verdict-stamp")) {\n'
+        '      tl.fromTo("#f1-verdict-stamp", { opacity: 0, scale: 1.65, rotation: -9 }, { opacity: 1, scale: 1.0, rotation: -4, duration: 0.180, ease: lotusSpringEase("SPRING_SCORE_POP") }, 0.420);\n'
+        '      tl.to("#f1-verdict-stamp", { opacity: 0, scale: 0.92, duration: 0.167 }, 1.833);\n'
+        '    }'
+    )
+    monogram_anim_js = (
+        '    if (document.getElementById("f1-lx-monogram")) {\n'
+        '      tl.to("#f1-lx-monogram", { opacity: 0, y: -10, duration: 0.167 }, 1.833);\n'
+        '    }'
+    )
 
     words_json = json.dumps(
         [{"w": wt.word, "s": ms_to_sec(wt.start_ms), "e": ms_to_sec(wt.end_ms)} for wt in manifest.word_timings],
@@ -772,7 +915,50 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
       display:flex; align-items:center; justify-content:space-between; gap:16px;
       backdrop-filter: url(#lens-952x80-r40) blur(4px) saturate(180%) brightness(1.1);
     }}
-    .f1-hook-pos {{ position:absolute; left:120px; top:888px; width:768px; height:132px; display:flex; align-items:center; justify-content:center; text-align:center; }}
+    .f1-lx-monogram {{
+      position:absolute; right:54px; top:110px; width:64px; height:64px; border-radius:16px;
+      background:rgba(15,23,42,0.78); border:1.5px solid rgba(250,204,21,0.65);
+      display:flex; align-items:center; justify-content:center;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:32px;
+      letter-spacing:0.04em; color:#FACC15; box-shadow:0 8px 24px rgba(0,0,0,0.45);
+    }}
+    .f1-stamp-wrap {{
+      position:absolute; left:160px; top:736px; width:760px; text-align:center; opacity:0;
+      display:inline-block; padding:10px 28px; border:5px solid #EF4444; border-radius:14px;
+      background:rgba(127,29,29,0.88); color:#FEF2F2;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:900; font-size:44px;
+      letter-spacing:0.12em; text-transform:uppercase;
+      box-shadow:0 12px 30px rgba(0,0,0,0.55); transform:rotate(-4deg);
+    }}
+    .f1-hook-pos {{ position:absolute; left:120px; top:860px; width:768px; height:164px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:8px; }}
+    .f1-hook-eyebrow {{
+      font-family:'Inter',sans-serif; font-weight:800; font-size:22px; letter-spacing:0.20em;
+      text-transform:uppercase; color:#FACC15; text-shadow:0 2px 10px rgba(0,0,0,0.7);
+    }}
+    .sf-board {{ display:flex; flex-direction:column; gap:14px; padding:6px 8px; }}
+    .sf-row {{
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      background:rgba(2,6,23,0.88); border:1px solid rgba(255,255,255,0.14);
+      border-radius:16px; padding:14px 16px;
+    }}
+    .sf-cluster {{ display:flex; gap:4px; align-items:center; }}
+    .sf-char {{
+      display:inline-flex; align-items:center; justify-content:center;
+      min-width:26px; height:42px; padding:0 4px; border-radius:6px;
+      background:linear-gradient(180deg,#1E293B 0%,#0F172A 49%,#020617 51%,#1E293B 100%);
+      border:1px solid rgba(255,255,255,0.16); color:#F8FAFC;
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:28px;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,0.15);
+    }}
+    .sf-char-gold {{ color:#FACC15; border-color:rgba(250,204,21,0.38); }}
+    .sf-arrow {{ font-size:26px; font-weight:900; color:#34D399; padding:0 2px; }}
+    .sf-pill {{
+      font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:24px;
+      letter-spacing:0.06em; padding:6px 14px; border-radius:999px; white-space:nowrap;
+    }}
+    .sf-pill-emerald {{ background:rgba(16,185,129,0.22); border:1px solid #34D399; color:#34D399; }}
+    .sf-pill-amber {{ background:rgba(245,158,11,0.22); border:1px solid #FBBF24; color:#FBBF24; }}
+    .sf-pill-crimson {{ background:rgba(220,38,38,0.24); border:1px solid #F87171; color:#FCA5A5; }}
     .f1-hook-text {{
       font-family:'Barlow Condensed','Inter',sans-serif; font-weight:800; font-size:56px;
       line-height:1.08; letter-spacing:-0.02em; text-transform:uppercase; color:#FFFFFF;
@@ -802,6 +988,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
       backdrop-filter: url(#lens-768x240-r32) blur(4px) saturate(180%) brightness(1.1);
       display:flex; flex-direction:column; justify-content:space-between; align-items:center;
     }}
+{_fx_css}
   </style>
 </head>
 <body>
@@ -818,10 +1005,12 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     <div class="z3-cutout-wrap" id="z3-hero" style="left:140px;top:360px;width:800px;height:820px;">
 {_hero_layers_html()}
     </div>
+{_fx_html}
 
     <div class="z4-layer">
+      {monogram_html}
       <div class="f1-header-pos">
-        <div class="liquid-glass f1-header-card" id="f1-header-inner">
+        <div class="liquid-glass f1-header-card" id="f1-header-inner" style="opacity:{hdr_init_opacity};">
           <div class="sheen-overlay" id="f1-header-sheen"></div>
           <span class="status-pill-crimson">{header_pill}</span>
           <span style="font-family:'Barlow Condensed','Inter',sans-serif;font-weight:800;font-size:34px;letter-spacing:-0.01em;text-transform:uppercase;color:#FFFFFF;flex:1;text-align:center;">{header_title}</span>
@@ -829,19 +1018,15 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         </div>
       </div>
 
+      {verdict_stamp_html}
       <div class="f1-hook-pos" id="f1-beat1-hook">
+        {hook_eyebrow_html}
         <div class="f1-hook-text">{hook_headline}</div>
       </div>
 
       <div class="f1-dossier-pos" id="f1-beat2-wrap" style="opacity:0;">
         <div class="liquid-glass f1-dossier-card" id="f1-dossier-inner">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 12px;">
-            <span style="font-size:22px;font-weight:700;letter-spacing:0.08em;color:#F1F5F9;text-transform:uppercase;">{dossier_banner_title}</span>
-            <span class="club-badge">{html.escape(_resolve_club_code(manifest))}</span>
-          </div>
-          <div style="display:flex;gap:12px;width:744px;">
-{tiles_html}
-          </div>
+{beat2_inner_html}
         </div>
       </div>
 
@@ -861,6 +1046,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
             “{quote_text}”
           </div>
           <div style="font-size:22px;font-weight:600;color:#F1F5F9;">{quote_source}</div>
+          {_b3_dyn_html}
         </div>
       </div>
 
@@ -869,6 +1055,7 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;text-transform:uppercase;">{tactical_role}</div>
 {f1_tactical_svg}
 {_tact_bars_html}
+          {_b4_dyn_html}
         </div>
       </div>
 
@@ -876,9 +1063,8 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
         <div class="liquid-glass f1-verdict-card" id="f1-verdict-inner">
           <div class="sheen-overlay" id="f1-verdict-sheen"></div>
           <div style="font-family:'Barlow Condensed','Inter',sans-serif;font-size:50px;font-weight:800;letter-spacing:-0.01em;text-transform:uppercase;color:#FFFFFF;">{verdict_q}</div>
-          <div style="display:flex;gap:20px;width:100%;justify-content:center;">
-            <div id="f1-chip-left" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#DC2626;color:#FFFFFF;font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;opacity:0;">{chip_left}</div>
-            <div id="f1-chip-right" style="flex:1;text-align:center;padding:18px;border-radius:20px;background:#0F172A;border:1px solid rgba(52,211,153,0.45);color:#34D399;font-family:'Barlow Condensed','Inter',sans-serif;font-size:36px;font-weight:800;opacity:0;">{chip_right}</div>
+          <div style="display:flex;gap:14px;width:100%;justify-content:center;">
+{verdict_chips_html}
           </div>
         </div>
       </div>
@@ -897,29 +1083,31 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     const tl = gsap.timeline({{ paused: true }});
 {_bg_crossfade_js(manifest.duration_sec, manifest.is_loop)}
 {_hero_crossfade_js(manifest.duration_sec, manifest.is_loop, is_f5=False)}
-    tl.fromTo("#f1-header-inner", {{ y: -18 }}, {{ y: 0, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, 0.0);
-    tl.fromTo("#f1-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 0.167);
-    tl.fromTo("#z3-hero", {{ scale: 1.04 }}, {{ scale: 1.07, duration: 2.0, ease: "none" }}, 0.0);
+    tl.fromTo("#f1-header-inner", {{ y: -18, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.337, ease: lotusSpringEase("SPRING_TOAST") }}, {hdr_enter_sec});
+    tl.fromTo("#f1-header-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, {hdr_sheen_sec});
+{_cam_js}
     tl.fromTo("#f1-beat1-hook", {{ scale: 0.98, opacity: 1 }}, {{ scale: 1.00, duration: 0.200, ease: "power2.out" }}, 0.0);
+{stamp_anim_js}
+{monogram_anim_js}
 
     tl.to("#f1-beat1-hook", {{ opacity: 0, y: -16, duration: 0.167 }}, 1.833);
     tl.to("#z3-hero", {{ y: -50, scale: 0.92, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.0);
     tl.set("#f1-beat2-wrap", {{ opacity: 1 }}, 2.0);
-    tl.fromTo("#f1-dossier-inner", {{ y: 28, scale: 0.92, rotationX: 2.0 }}, {{ y: 0, scale: 1.0, rotationX: 0.0, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 2.0);
-    tl.fromTo("#f1-tile-0", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.167);
-    tl.fromTo("#f1-tile-1", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.250);
-    tl.fromTo("#f1-tile-2", {{ opacity: 0, y: 14 }}, {{ opacity: 1, y: 0, duration: 0.26, ease: lotusSpringEase("SPRING_SNAPPY") }}, 2.333);
+{_b2_tr_js}
+{beat2_stagger_js}
 
     tl.to("#f1-beat2-wrap", {{ x: -40, opacity: 0, duration: 0.167 }}, 8.333);
     tl.to("#z3-hero", {{ opacity: 0.0, duration: 0.25 }}, 8.4);
     tl.set("#f1-beat3-wrap", {{ opacity: 1 }}, 8.5);
-    tl.fromTo("#f1-quote-inner", {{ y: 28, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.488, ease: lotusSpringEase("SPRING_CARD_CRIT") }}, 8.5);
+{_b3_tr_js}
+{_b3_dyn_js}
     tl.to("#f1-certainty-bar", {{ width: CERTAINTY_PCT + "%", duration: 0.917, ease: "power2.out" }}, 8.833);
     tl.fromTo("#f1-quote-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 10.5);
 
     tl.to("#f1-beat3-wrap", {{ opacity: 0, y: -20, duration: 0.150 }}, 16.350);
     tl.set("#f1-beat4-wrap", {{ opacity: 1 }}, 16.5);
-    tl.fromTo("#f1-pitch-inner", {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 16.5);
+{_b4_tr_js}
+{_b4_dyn_js}
     tl.to("#pitch-outline", {{ strokeDashoffset: 0, duration: 0.567, ease: "power2.out" }}, 16.6);
     tl.to(["#pitch-decoy", "#pitch-lbl-lw"], {{ opacity: 0.94, duration: 0.420, ease: "power2.out" }}, 17.000);
     tl.to("#pitch-lbl-9", {{ opacity: 1, duration: 0.250, ease: "power2.out" }}, 17.120);
@@ -935,9 +1123,8 @@ def _compile_format1_html(manifest: TimelineManifest) -> str:
     tl.to(["#f1-beat4-wrap", "#f1-caption-wrap"], {{ opacity: 0, duration: 0.18 }}, 22.820);
     tl.to("#z3-hero", {{ opacity: 1.0, y: 0, scale: 1.04, duration: 0.443, ease: lotusSpringEase("SPRING_CARD_SMOOTH") }}, 23.0);
     tl.set("#f1-beat5-wrap", {{ opacity: 1 }}, 23.0);
-    tl.fromTo("#f1-verdict-inner", {{ y: 32, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.391, ease: lotusSpringEase("SPRING_DRAWER") }}, 23.0);
-    tl.to("#f1-chip-left", {{ opacity: 1, duration: 0.22 }}, 23.333);
-    tl.to("#f1-chip-right", {{ opacity: 1, duration: 0.22 }}, 23.433);
+{_b5_tr_js}
+{verdict_chips_js}
     tl.fromTo("#f1-verdict-sheen", {{ xPercent: -100, opacity: 1 }}, {{ xPercent: 120, opacity: 0, duration: 0.550, ease: "none" }}, 23.450);
 
 {_caption_callback_js(23.0, "f1-caption-text")}
