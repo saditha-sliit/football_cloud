@@ -408,3 +408,89 @@ def check_compiled_html_no_empty_cards(html_path: str | Path) -> Tuple[bool, Lis
             issues.append(f"CP27_EMPTY_DOSSIER_TILE: f1-tile-{idx} has no text")
 
     return (len(issues) == 0), issues
+
+
+def check_custom_center_alignment_and_frame_lock(html_path: str | Path) -> Tuple[bool, List[str]]:
+    """CP32_CUSTOM_CENTER_ALIGNMENT_AND_FRAME_LOCK (v17.77 / Directive v89.2):
+    Fail fast before HyperFrames render if:
+      1. Stage frame dimensions are missing or not locked to 1080x1920 (data-width="1080" data-height="1920").
+      2. data-composition-id does not match the registered window.__timelines["..."] key (prevents timeline_id_mismatch).
+      3. Any CSS class/id uses `left: 50%` + `transform: translateX(-50%)` on an element animated by GSAP without `xPercent: -50`
+         (GSAP overwrites CSS translateX(-50%) on scale/opacity tweens, drifting elements 50% off-center to the right).
+    """
+    p = Path(html_path)
+    if not p.exists():
+        return False, ["CP32_MISSING_HTML: compiled index.html not found"]
+    doc = p.read_text(encoding="utf-8", errors="ignore")
+    issues: List[str] = []
+
+    # 1. Rendering frame 1080x1920 lock
+    m_stage = re.search(r'<div[^>]*data-composition-id=["\']([^"\']+)["\'][^>]*>', doc, flags=re.I)
+    if not m_stage:
+        issues.append("CP32_MISSING_COMPOSITION_ID: stage element missing data-composition-id")
+    else:
+        stage_tag = m_stage.group(0)
+        comp_id = m_stage.group(1).strip()
+        m_w = re.search(r'data-width=["\'](\d+)["\']', stage_tag, flags=re.I)
+        m_h = re.search(r'data-height=["\'](\d+)["\']', stage_tag, flags=re.I)
+        if not m_w or not m_h or int(m_w.group(1)) != 1080 or int(m_h.group(1)) != 1920:
+            w_val = m_w.group(1) if m_w else "missing"
+            h_val = m_h.group(1) if m_h else "missing"
+            issues.append(f"CP32_FRAME_DIMENSION_MISMATCH: expected 1080x1920, got {w_val}x{h_val}")
+
+        # 2. Composition ID <-> window.__timelines key lock
+        tl_keys = re.findall(r'window\.__timelines\[\s*["\']([^"\']+)["\']\s*\]', doc)
+        if tl_keys and comp_id not in tl_keys:
+            issues.append(
+                f"CP32_TIMELINE_ID_MISMATCH: data-composition-id='{comp_id}' not in window.__timelines keys {tl_keys}"
+            )
+
+    # 3. Detect GSAP off-center drift: CSS rule with left:50% + translateX(-50%) targeted by GSAP without xPercent:-50
+    style_blocks = "\n".join(re.findall(r'<style[^>]*>(.*?)</style>', doc, flags=re.I | re.S))
+    fragile_selectors: List[str] = []
+    for m_rule in re.finditer(r'([^{}]+)\{([^{}]+)\}', style_blocks):
+        sel_raw = m_rule.group(1).strip()
+        body = m_rule.group(2)
+        has_left_50 = bool(re.search(r'left\s*:\s*50%', body, flags=re.I))
+        has_tx_neg50 = bool(re.search(r'translateX\s*\(\s*-50%\s*\)', body, flags=re.I))
+        if has_left_50 and has_tx_neg50:
+            for s in sel_raw.split(","):
+                s_clean = s.strip()
+                if s_clean:
+                    fragile_selectors.append(s_clean)
+
+    if fragile_selectors:
+        # Collect element IDs that carry any fragile class
+        fragile_ids = set()
+        for sel in fragile_selectors:
+            if sel.startswith("#"):
+                fragile_ids.add(sel)
+            elif sel.startswith("."):
+                cls_name = sel[1:].split()[0].split(":")[0]
+                for m_el in re.finditer(r'<[a-zA-Z0-9]+[^>]*>', doc):
+                    tag = m_el.group(0)
+                    m_cls = re.search(r'class=["\']([^"\']+)["\']', tag)
+                    if m_cls and cls_name in m_cls.group(1).split():
+                        m_id = re.search(r'id=["\']([^"\']+)["\']', tag)
+                        if m_id:
+                            fragile_ids.add("#" + m_id.group(1))
+                        fragile_ids.add("." + cls_name)
+
+        script_blocks = "\n".join(re.findall(r'<script[^>]*>(.*?)</script>', doc, flags=re.I | re.S))
+        for m_tween in re.finditer(
+            r'(?:tl|gsap)\.(?:set|to|from|fromTo)\(\s*["\']([^"\']+)["\']\s*,\s*\{([^}]*)\}',
+            script_blocks,
+            flags=re.S,
+        ):
+            target = m_tween.group(1).strip()
+            props = m_tween.group(2)
+            if target in fragile_ids:
+                touches_transform = bool(re.search(r'\b(scale|scaleX|scaleY|x|y|rotation|rotate)\s*:', props))
+                sets_xpercent = bool(re.search(r'\bxPercent\s*:\s*-50\b', props))
+                if touches_transform and not sets_xpercent:
+                    issues.append(
+                        f"CP32_GSAP_OFF_CENTER_DRIFT: '{target}' uses left:50% + translateX(-50%) with GSAP transform tween without xPercent:-50 (use left:0; right:0; margin:0 auto;)"
+                    )
+                    break
+
+    return (len(issues) == 0), issues

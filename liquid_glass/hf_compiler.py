@@ -2206,15 +2206,15 @@ def _compile_custom_html(manifest: TimelineManifest) -> str:
     .stage {{ position: relative; width: 1080px; height: 1920px; overflow: hidden; background: radial-gradient(circle at 50% 28%, #14213d 0%, #050814 76%); }}
     .z1-layer, .z1-vid, .z1-bg {{ position: absolute; inset: 0; width: 1080px; height: 1920px; object-fit: cover; background-size: cover; background-position: center; filter: brightness(0.68) contrast(1.06); z-index: 1; }}
     .custom-scrim {{ position: absolute; inset: 0; background: linear-gradient(180deg, rgba(5,8,20,0.45) 0%, rgba(5,8,20,0.18) 45%, rgba(5,8,20,0.78) 100%); z-index: 2; }}
-    .custom-media-full {{ position: absolute; left: 50%; top: 180px; transform: translateX(-50%); width: 960px; height: 1060px; object-fit: cover; border-radius: 28px; border: 1.5px solid rgba(255,255,255,0.20); box-shadow: 0 28px 64px rgba(0,0,0,0.65); opacity: 0; z-index: 5; }}
-    .custom-media-cutout {{ position: absolute; left: 50%; top: 240px; transform: translateX(-50%); width: 860px; height: 940px; object-fit: contain; filter: drop-shadow(0 24px 48px rgba(0,0,0,0.65)); opacity: 0; z-index: 6; }}
+    .custom-media-full {{ position: absolute; left: 0; right: 0; top: 180px; margin-left: auto; margin-right: auto; transform-origin: center center; width: 960px; height: 1060px; object-fit: cover; border-radius: 28px; border: 1.5px solid rgba(255,255,255,0.20); box-shadow: 0 28px 64px rgba(0,0,0,0.65); opacity: 0; z-index: 5; }}
+    .custom-media-cutout {{ position: absolute; left: 0; right: 0; top: 240px; margin-left: auto; margin-right: auto; transform-origin: center center; width: 860px; height: 940px; object-fit: contain; filter: drop-shadow(0 24px 48px rgba(0,0,0,0.65)); opacity: 0; z-index: 6; }}
     .custom-caption-wrap {{ position: absolute; left: 64px; right: 64px; bottom: 260px; display: flex; justify-content: center; z-index: 30; pointer-events: none; }}
     .custom-caption-pill {{ background: rgba(7,11,24,0.78); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,0.18); border-radius: 18px; padding: 14px 24px; font-size: 40px; font-weight: 800; line-height: 1.2; text-align: center; color: #FFFFFF; text-shadow: 0 2px 10px rgba(0,0,0,0.7); max-width: 940px; }}
     .custom-caption-pill .hi {{ background: #FACC15; color: #050814; padding: 0 8px; border-radius: 8px; }}
   </style>
 </head>
 <body>
-  <div class="stage" data-composition-id="lotus-custom-canvas" data-duration="{dur:.2f}" data-width="1080" data-height="1920">
+  <div class="stage" data-composition-id="lotus_main" data-duration="{dur:.2f}" data-width="1080" data-height="1920">
     {bg_video_html}
     <div class="custom-scrim"></div>
     {"".join(media_imgs)}

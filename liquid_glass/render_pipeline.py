@@ -1295,6 +1295,13 @@ def run_pipeline(
     if not _cp27_ok:
         raise RuntimeError("CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS FAILED: " + "; ".join(_cp27_issues))
     print("[render_pipeline] v17.63 CP27_NO_EMPTY_CARDS_OR_UNLABELED_BARS: PASS", flush=True)
+
+    # v17.77 CP32_CUSTOM_CENTER_ALIGNMENT_AND_FRAME_LOCK: fail fast before HyperFrames render on off-center GSAP drift or composition-ID mismatch
+    from .qa_guards import check_custom_center_alignment_and_frame_lock
+    _cp32_ok, _cp32_issues = check_custom_center_alignment_and_frame_lock(index_html)
+    if not _cp32_ok:
+        raise RuntimeError("CP32_CUSTOM_CENTER_ALIGNMENT_AND_FRAME_LOCK FAILED: " + "; ".join(_cp32_issues))
+    print("[render_pipeline] v17.77 CP32_CUSTOM_CENTER_ALIGNMENT_AND_FRAME_LOCK: PASS", flush=True)
     cover_meta = generate_multiplatform_covers(
         manifest=manifest,
         build_dir=build_dir,
