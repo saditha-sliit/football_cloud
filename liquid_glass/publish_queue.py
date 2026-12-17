@@ -285,11 +285,14 @@ def _upload_and_set_thumb(
             "categoryId": "17",
         },
         "status": status_block,
+        "paidProductPlacementDetails": {
+            "hasPaidProductPlacement": False,
+        },
     }
 
     media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True)
     resp = youtube.videos().insert(
-        part="snippet,status",
+        part="snippet,status,paidProductPlacementDetails",
         body=body,
         media_body=media,
         notifySubscribers=notify_subscribers,
@@ -330,20 +333,32 @@ def _upload_and_set_thumb(
 ALLOWED_QA_REVIEWERS = {"ACCOUNT_A", "ACCOUNT_B", "OWNER"}
 
 
+def _is_full_qa_score(score_raw: Any) -> bool:
+    """v17.78 P0-3: Accept '16/16', '32/32', or any exact X/Y full pass with Y >= 16."""
+    s = str(score_raw or "").strip()
+    if "/" not in s:
+        return False
+    parts = s.split("/", 1)
+    if not (parts[0].isdigit() and parts[1].isdigit()):
+        return False
+    passed, total = int(parts[0]), int(parts[1])
+    return total >= 16 and passed == total
+
+
 def _is_cp1_cp16_verified(item: Dict[str, Any]) -> tuple[bool, str]:
-    """Hard v13 QA gate: block ANY YouTube upload unless CP1-CP16 passed 16/16."""
+    """Hard QA gate (v17.78): block ANY YouTube upload unless full CP1-CP16+ attestation passed."""
     st = str(item.get("status", "")).strip().lower()
     if st != "approved":
         return False, f"status={st!r} (must be 'approved')"
     if item.get("qa_checkpoints_passed") is not True:
         return False, "missing qa_checkpoints_passed=true"
     score = str(item.get("qa_score", "")).strip()
-    if score != "16/16":
-        return False, f"qa_score={score!r} (must be '16/16')"
+    if not _is_full_qa_score(score):
+        return False, f"qa_score={score!r} (must be full pass >=16/16, e.g. '16/16' or '32/32')"
     reviewer = str(item.get("qa_reviewer", "")).strip().upper()
     if reviewer not in ALLOWED_QA_REVIEWERS:
         return False, f"qa_reviewer={reviewer!r} (must be one of {sorted(ALLOWED_QA_REVIEWERS)})"
-    return True, "CP1-CP16_VERIFIED_16/16"
+    return True, f"CP_VERIFIED_{score}"
 
 
 
@@ -443,13 +458,13 @@ def run_publish_queue(
     for item in items:
         st = str(item.get("status", "")).strip().lower()
         slug = str(item.get("slug", "")).strip()
-        if st in ("published", "rejected_qa", "deleted_by_owner", "deleted_on_youtube", "blocked_duplicate", "blocked_qa_freeze"):
+        if st in ("published", "rejected_qa", "deleted_by_owner", "deleted_on_youtube", "blocked_duplicate", "blocked_qa_freeze", "manual_upload_ready"):
             continue
         # Only allow explicit slug approval if CP1-CP16 attestation is already present
         if st == "review" and slug in slug_tokens:
             if (
                 item.get("qa_checkpoints_passed") is True
-                and str(item.get("qa_score", "")).strip() == "16/16"
+                and _is_full_qa_score(item.get("qa_score", ""))
                 and str(item.get("qa_reviewer", "")).strip().upper() in ALLOWED_QA_REVIEWERS
             ):
                 item["status"] = "approved"

@@ -1310,7 +1310,7 @@ def run_pipeline(
     )
     _prebuilt_cov = build_dir / "assets" / "prebuilt_cover.jpg"
     if _prebuilt_cov.exists():
-        if bool(manifest.payload.get("prebuilt_cover_has_text", False)) and bool(manifest.payload.get("prebuilt_cover_verified_ctr_text", False)):
+        if bool(manifest.payload.get("prebuilt_cover_has_text", False)):
             from PIL import Image as _CovIm
             _dst_jpg = Path(str(cover_meta["thumb_cover_jpg"]))
             _dst_png = Path(str(cover_meta["thumb_cover_png"]))
