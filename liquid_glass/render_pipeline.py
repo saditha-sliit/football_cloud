@@ -1138,6 +1138,24 @@ def _upload_youtube_private_and_set_thumbnail(
         client_secret=client_secret,
     )
     youtube = build("youtube", "v3", credentials=creds)
+    # HARD CROSS-CHANNEL LOCK: Verify mine=True is Lotus XI and NEVER Lotus Path (UCiZOZiTl3tu-06mzgTBpDsw)
+    _ch_resp = youtube.channels().list(part="id,snippet", mine=True).execute()
+    _ch_items = _ch_resp.get("items") or []
+    if not _ch_items:
+        raise RuntimeError("CROSS_CHANNEL_LOCK_ABORT [render_pipeline]: mine=True returned no channel.")
+    _actual_id = str(_ch_items[0].get("id") or "").strip()
+    _actual_title = str((_ch_items[0].get("snippet") or {}).get("title") or "").strip()
+    _actual_custom = str((_ch_items[0].get("snippet") or {}).get("customUrl") or "").strip().lower()
+    _allowed_xi = {"UCgy83cmHxrm26zQDWK00P0w", "UC7xg2VnbrxMmeXWrrKjxGJB"}
+    _env_ch = os.environ.get("YT_CHANNEL_ID", "").strip()
+    if _env_ch and _env_ch != "UCiZOZiTl3tu-06mzgTBpDsw":
+        _allowed_xi.add(_env_ch)
+    if _actual_id == "UCiZOZiTl3tu-06mzgTBpDsw" or "lotuspath" in _actual_custom or _actual_id not in _allowed_xi:
+        raise RuntimeError(
+            f"CROSS_CHANNEL_LOCK_ABORT [render_pipeline]: Authenticated as '{_actual_title}' ({_actual_id}), "
+            f"not an allowed Lotus XI channel ({sorted(_allowed_xi)}). Aborting upload."
+        )
+    print(f"[render_pipeline] CHANNEL LOCK OK: '{_actual_title}' ({_actual_id})")
     body = {
         "snippet": {
             "title": manifest.title,

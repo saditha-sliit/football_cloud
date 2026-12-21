@@ -51,6 +51,45 @@ from .qa_guards import (
 )
 
 DEFAULT_CHANNEL_ID = os.environ.get("YT_CHANNEL_ID", "UCgy83cmHxrm26zQDWK00P0w")
+FORBIDDEN_CHANNEL_IDS = {"UCiZOZiTl3tu-06mzgTBpDsw"}  # Hard-block Lotus Path Buddhist channel
+ALLOWED_LOTUS_XI_CHANNEL_IDS = {
+    "UCgy83cmHxrm26zQDWK00P0w",
+    "UC7xg2VnbrxMmeXWrrKjxGJB",
+}
+
+
+def _assert_lotus_xi_authenticated_channel(youtube, context: str = "init") -> str:
+    """HARD CROSS-CHANNEL LOCK: Verify OAuth mine=True channel is Lotus XI and NEVER Lotus Path."""
+    ch = youtube.channels().list(part="id,snippet", mine=True).execute()
+    items = ch.get("items") or []
+    if not items:
+        raise RuntimeError(
+            f"CROSS_CHANNEL_LOCK_ABORT [{context}]: YouTube channels().list(mine=True) returned no channel."
+        )
+    actual_id = str(items[0].get("id") or "").strip()
+    snippet = items[0].get("snippet") or {}
+    actual_title = str(snippet.get("title") or "").strip()
+    actual_custom = str(snippet.get("customUrl") or "").strip().lower()
+
+    if actual_id in FORBIDDEN_CHANNEL_IDS or "lotuspath" in actual_custom or "lotus path" in actual_title.lower():
+        raise RuntimeError(
+            f"CROSS_CHANNEL_LOCK_ABORT [{context}]: YT_REFRESH_TOKEN authenticated as forbidden channel "
+            f"'{actual_title}' ({actual_id} / {actual_custom})! "
+            f"Lotus XI is HARD-BLOCKED from uploading or commenting on Lotus Path. "
+            f"Update GitHub Actions secret YT_REFRESH_TOKEN to the Lotus XI account immediately."
+        )
+
+    expected_env = os.environ.get("YT_CHANNEL_ID", "").strip()
+    allowed = set(ALLOWED_LOTUS_XI_CHANNEL_IDS)
+    if expected_env and expected_env not in FORBIDDEN_CHANNEL_IDS:
+        allowed.add(expected_env)
+    if actual_id not in allowed:
+        raise RuntimeError(
+            f"CROSS_CHANNEL_LOCK_ABORT [{context}]: Authenticated as '{actual_title}' ({actual_id}), "
+            f"which is not in allowed Lotus XI channels {sorted(allowed)}. Aborting to prevent cross-channel publish."
+        )
+    print(f"[publish_queue] CHANNEL LOCK OK [{context}]: '{actual_title}' ({actual_id})")
+    return actual_id
 
 
 def _get_youtube_service():
@@ -70,7 +109,9 @@ def _get_youtube_service():
         client_id=client_id,
         client_secret=client_secret,
     )
-    return build("youtube", "v3", credentials=creds, cache_discovery=False)
+    youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
+    _assert_lotus_xi_authenticated_channel(youtube, context="_get_youtube_service")
+    return youtube
 
 
 
@@ -290,6 +331,7 @@ def _upload_and_set_thumb(
         },
     }
 
+    _assert_lotus_xi_authenticated_channel(youtube, context="pre_videos_insert")
     media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", resumable=True)
     resp = youtube.videos().insert(
         part="snippet,status,paidProductPlacementDetails",
