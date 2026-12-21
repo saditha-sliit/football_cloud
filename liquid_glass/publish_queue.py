@@ -23,6 +23,8 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
+from . import BUNDLE_VERSION
+from .analytics_sync import refresh_lotus_xi_analytics_report
 from .drive_queue import (
     REVIEW_FOLDER_NAME,
     download_drive_file,
@@ -194,6 +196,7 @@ def _write_stage2_github_summary(
     quota_ok: bool,
     queue_link: str,
     note: str = "",
+    analytics_report: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Always emit a rich, clickable Markdown summary to GITHUB_STEP_SUMMARY on every Stage 2 run."""
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
@@ -205,7 +208,7 @@ def _write_stage2_github_summary(
     bf_pending = [it for it in published_all if bool(it.get("needs_thumbnail_backfill")) or it.get("thumbnail_applied") is False]
 
     lines = [
-        "\n## Lotus XI V33 Stage 2 Summary (`v17.43`)",
+        f"\n## Lotus XI V33 Stage 2 Summary (`{BUNDLE_VERSION}`)",
         f"- **YouTube Quota**: `{'OK' if quota_ok else 'EXHAUSTED (resets 13:30 SLST / 08:00 UTC)'}` | **Published This Run**: `{len(published_results)}` | **Waiting Review**: `{len(review_items)}` | **Approved**: `{len(approved_items)}` | **Thumbnail Backfill Pending**: `{len(bf_pending)}`",
         f"- **Quick Links**: [V33_PUBLISH_QUEUE.json]({queue_link}) · [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})" if queue_link else f"- **Quick Links**: [Shared QA Handoff Log]({SHARED_HANDOFF_LOG_URL})",
     ]
@@ -236,6 +239,13 @@ def _write_stage2_github_summary(
         lines.append(f"\n- **Thumbnail Backfill**: applied=`{len(thumb_backfill_report.get('applied') or [])}`, errors=`{len(thumb_backfill_report.get('errors') or [])}`")
     if reply_report:
         lines.append(f"- **Viewer Reply Engine**: top=`{reply_report.get('replied_top', 0)}`, nested=`{reply_report.get('replied_nested', 0)}`")
+    if analytics_report:
+        lines.append(
+            f"- **Analytics Refresh**: status=`{analytics_report.get('status', 'unknown')}`, "
+            f"refreshed=`{analytics_report.get('refreshed', False)}`, "
+            f"videos=`{analytics_report.get('video_count', 0)}`, "
+            f"subs=`{analytics_report.get('live_subscribers', 'n/a')}`"
+        )
 
     with open(summary_path, "a", encoding="utf-8") as sf:
         sf.write("\n".join(lines) + "\n")
@@ -486,7 +496,21 @@ def run_publish_queue(
             if run_replies
             else {}
         )
-        return {"published": [], "skipped": 0, "queue_url": queue_link, "cleanup": cleanup_report, "reschedule": reschedule_report, "replies": reply_report}
+        analytics_report = refresh_lotus_xi_analytics_report(
+            drive=drive,
+            youtube=youtube,
+            hub_id=hub_id,
+            dry_run=dry_run,
+        )
+        return {
+            "published": [],
+            "skipped": 0,
+            "queue_url": queue_link,
+            "cleanup": cleanup_report,
+            "reschedule": reschedule_report,
+            "replies": reply_report,
+            "analytics_refresh": analytics_report,
+        }
 
     slug_tokens = {s.strip() for s in approve_slugs.split(",") if s.strip()}
     if "ALL_REVIEW" in slug_tokens:
@@ -527,11 +551,32 @@ def run_publish_queue(
         and str(it.get("youtube_video_id") or "").strip()
         for it in items
     )
-    print("[v33_bundle] Running Lotus XI V33 Code Sync v17.43", flush=True)
+    print(f"[v33_bundle] Running Lotus XI V33 Code Sync {BUNDLE_VERSION}", flush=True)
     if not dry_run and not targets and not has_thumb_backfill and not run_replies:
-        print("[publish_queue] Zero approved uploads and zero thumbnail backfills — exiting with 0 YouTube API units used.", flush=True)
-        _write_stage2_github_summary(items, [], {}, {}, True, queue_link, note="Zero approved uploads & zero thumbnail backfills (0 YouTube API units used).")
-        return {"published": [], "quota_ok": True, "skipped_zero_work": True, "queue_url": queue_link}
+        analytics_report = refresh_lotus_xi_analytics_report(
+            drive=drive,
+            youtube=youtube,
+            hub_id=hub_id,
+            dry_run=dry_run,
+        )
+        print("[publish_queue] Zero approved uploads and zero thumbnail backfills — checked throttled analytics refresh and exiting.", flush=True)
+        _write_stage2_github_summary(
+            items,
+            [],
+            {},
+            {},
+            True,
+            queue_link,
+            note="Zero approved uploads & zero thumbnail backfills.",
+            analytics_report=analytics_report,
+        )
+        return {
+            "published": [],
+            "quota_ok": True,
+            "skipped_zero_work": True,
+            "queue_url": queue_link,
+            "analytics_refresh": analytics_report,
+        }
     quota_ok = True if dry_run else _is_youtube_quota_available(youtube, DEFAULT_CHANNEL_ID)
     if not dry_run and youtube is not None and quota_ok:
         _sync_deleted_youtube_videos(youtube, items)
@@ -722,6 +767,20 @@ def run_publish_queue(
             dry_run=dry_run,
         )
 
+    # 6. Code Sync v17.79: Throttled LOTUS_XI_ANALYTICS_REPORT.json refresh (max 1x / 4h)
+    analytics_report: Dict[str, Any] = {"status": "skipped_quota_exhausted", "refreshed": False}
+    if quota_ok:
+        try:
+            analytics_report = refresh_lotus_xi_analytics_report(
+                drive=drive,
+                youtube=youtube,
+                hub_id=hub_id,
+                dry_run=dry_run,
+            )
+        except Exception as _ae:
+            print(f"[analytics_sync] Non-fatal refresh error: {_ae}", flush=True)
+            analytics_report = {"status": "error", "refreshed": False, "error": str(_ae)[:400]}
+
     _write_stage2_github_summary(
         items=items,
         published_results=published_results,
@@ -729,6 +788,7 @@ def run_publish_queue(
         reply_report=reply_report,
         quota_ok=quota_ok,
         queue_link=queue_link,
+        analytics_report=analytics_report,
     )
 
     return {
@@ -739,6 +799,7 @@ def run_publish_queue(
         "cleanup": cleanup_report, "reschedule": reschedule_report,
         "seed_comment_backfill": seed_backfill_report,
         "replies": reply_report,
+        "analytics_refresh": analytics_report,
     }
 
 
