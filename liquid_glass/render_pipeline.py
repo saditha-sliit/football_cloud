@@ -746,14 +746,26 @@ def _prepare_editorial_visuals(manifest: TimelineManifest, project_dir: Path, al
     if fetched_heroes and not cutout_abs.exists():
         shutil.copy2(fetched_heroes[0], cutout_abs)
 
-    if allow_network and strict_agent and manifest.format_id != "F5" and len(fetched_heroes) < 2:
+    # Code Sync v17.80 (Directive v101): 100% Video-Only CUSTOM Shorts use real moving video
+    # in prebuilt_bg_video_segments with zero static hero images, so exempt them from legacy CP22 hero checks.
+    _is_v101_video_only_custom = (
+        str(manifest.format_id or "").upper() == "CUSTOM"
+        and bool(p.get("prebuilt_bg_video_segments") or p.get("bg_video_segments"))
+    )
+    if _is_v101_video_only_custom and not fetched_heroes:
+        print(
+            "[render_pipeline] Directive v101 100% Video-Only CUSTOM active: "
+            "bypassing legacy CP22 static hero image array requirement.",
+            flush=True,
+        )
+    if allow_network and strict_agent and manifest.format_id != "F5" and not _is_v101_video_only_custom and len(fetched_heroes) < 2:
         raise RuntimeError(
             f"CP22_GENERATED_HERO_ARRAY_REQUIRED: {manifest.format_id} requires >=2 distinct agent-generated "
             f"Nano Banana 3 hero images in prebuilt_hero_sequence (found {len(fetched_heroes)}). "
             "Wikimedia/Wikipedia fallback and single-image duplication are permanently disabled."
         )
     if not cutout_abs.exists():
-        if allow_network and manifest.format_id != "F5":
+        if allow_network and manifest.format_id != "F5" and not _is_v101_video_only_custom:
             raise RuntimeError(
                 "CP22_GENERATED_HERO_ARRAY_REQUIRED: Missing generated hero_cutout; Wikimedia fallback is disabled."
             )
